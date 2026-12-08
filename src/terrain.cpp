@@ -70,7 +70,8 @@ float Terrain::Height(float x, float y) const {
 //==============================================================================
 void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius,
                      uint16_t fogColour) const {
-  const float cell = 4.0f;
+  // Mesh at the heightmap's own resolution (finer cells would only interpolate).
+  const float cell = cellSize_;
   const int half = (int)(radius / cell);
   if (half < 2) return;
   const int side = 2 * half + 1;
@@ -113,7 +114,7 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
       // Fog towards the horizon so the edge of the grid fades into the sky.
       const Vec3 centre(x0 + (i + 0.5f) * cell, y0 + (j + 0.5f) * cell, hAvg);
       const float dist = (centre - cam.pos).Length();
-      colour = Mix565(colour, fogColour, ClampToRange((dist - 20.0f) / 90.0f, 0.0f, 0.85f));
+      colour = Mix565(colour, fogColour, ClampToRange((dist - 60.0f) / 240.0f, 0.0f, 0.85f));
       r.AddTriangle(a, b, c, colour);
       r.AddTriangle(a, c, d, colour);
     }

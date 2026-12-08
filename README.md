@@ -2,7 +2,7 @@
 
 A small port of [PicaSim](https://github.com/Rowlhouse/PicaSim) to the CYD
 (ESP32-WROOM-32, 2.8" ST7789 320x240, XPT2046 touch, 4 MB flash, no PSRAM).
-It flies a **Weasel** slope glider over PicaSim's **Meadow** heightmap using
+It flies a **Weasel** slope glider over PicaSim's **Mountains** heightmap using
 PicaSim's own aerofoil/wing force model, with a banded software 3D renderer on
 the LCD. Everything runs in the ESP32's internal memory.
 
@@ -16,7 +16,8 @@ the LCD. Everything runs in the ESP32's internal memory.
 | Renderer + terrain + glider frame | verified on the PC (image above) |
 | Flight model (Weasel) | verified on the PC: stable glide, symmetric elevator response |
 | Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, 243 KB heap free |
-| DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked |
+| DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
+| Device frame output | verified by streaming a real frame over serial (`tools/frame_dump.py`) |
 | Display image, touch mapping | not verifiable from the serial link; needs eyes on the panel |
 
 There is no board attached to this machine, so hardware behaviour (panel
@@ -99,7 +100,7 @@ XML and its aerofoils) and `src/data/terrain_data.h` (from the Meadow heightmap)
 
 ## Limits of this build
 
-- One glider (Weasel), one site (Meadow), no menu, no sound, no AI, no
+- One glider (Weasel), one site (Mountains slope), no menu, no sound, no AI, no
   challenges, no saved settings.
 - Ground contact is crash-or-rest, not a full wheel/collision model.
 - Wing wash interactions, engine wash, slop angles, tethers and tow ropes are

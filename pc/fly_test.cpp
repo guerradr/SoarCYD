@@ -13,20 +13,23 @@ static bool is_finite(const Vec3& v) { return isfinite(v.x) && isfinite(v.y) && 
 int main() {
   Terrain terrain;
   terrain.LoadBaked();
-  printf("terrain at camera: %.1f m\n", terrain.Height(kTerrainCameraX, kTerrainCameraY));
+  printf("terrain at launch: %.1f m (launch z %.1f)\n", terrain.Height(kLaunchX, kLaunchY),
+         kLaunchZ);
 
   World world;
   world.terrain = &terrain;
   world.wind = Vec3(0, 0, 0);
 
   Glider glider;
-  const Vec3 launch(kTerrainCameraX, kTerrainCameraY, terrain.Height(kTerrainCameraX, kTerrainCameraY) + 25.0f);
+  const Vec3 launch(kLaunchX, kLaunchY, kLaunchZ + 100.0f);
   glider.Init(kWeasel, launch, Mat3());
+  const Vec3 contour(-kLaunchGradY, kLaunchGradX, 0);
+  const Mat3 launchRot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
 
   // Trim: controls centred.
   float ch[10] = {0};
   glider.SetControls(ch);
-  glider.Relaunch(launch, Mat3(), 9.0f);
+  glider.Relaunch(launch, launchRot, 9.0f);
 
   const float dt = 1.0f / 200.0f;
   float t = 0;
@@ -64,7 +67,7 @@ int main() {
   float pitchs[2];
   const float elev[2] = {0.6f, -0.6f};
   for (int k = 0; k != 2; ++k) {
-    glider.Relaunch(launch, Mat3(), 9.0f);
+    glider.Relaunch(launch, launchRot, 9.0f);
     for (int i = 0; i != 10; ++i) ch[i] = 0;
     ch[1] = elev[k];
     glider.SetControls(ch);

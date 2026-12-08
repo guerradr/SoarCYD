@@ -21,6 +21,7 @@ static SPIClass touchSpi(VSPI);
 static XPT2046_Touchscreen touch(TOUCH_SPI_CS, TOUCH_IRQ);
 
 BandDisplay* CreateTftBandDisplay(TFT_eSPI& tft);
+void RequestFrameDump();
 
 static Terrain terrain;
 static Renderer renderer;
@@ -41,9 +42,11 @@ static const float PHYS_DT = 1.0f / 200.0f;
 
 //------------------------------------------------------------------------------
 static void launch() {
-  const Vec3 p(kTerrainCameraX, kTerrainCameraY,
-               terrain.Height(kTerrainCameraX, kTerrainCameraY) + 40.0f);
-  Mat3 rot;  // +X forward
+  const Vec3 p(kLaunchX, kLaunchY, kLaunchZ + 25.0f);
+  // Fly along the slope contour: the wind blows uphill, so this keeps the
+  // glider in the lift band with the slope beside it.
+  const Vec3 contour(-kLaunchGradY, kLaunchGradX, 0);
+  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
   glider.Relaunch(p, rot, kWeasel.launchSpeed);
   camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
   camera.forward = rot.RowX();
@@ -54,12 +57,7 @@ static void init_world() {
   world.terrain = &terrain;
   world.turbulence = 0.3f;
   // Blow the wind uphill at the launch point so the slope gives lift.
-  const float e = 4.0f;
-  const float hx = (terrain.Height(kTerrainCameraX + e, kTerrainCameraY) -
-                    terrain.Height(kTerrainCameraX - e, kTerrainCameraY)) / (2 * e);
-  const float hy = (terrain.Height(kTerrainCameraX, kTerrainCameraY + e) -
-                    terrain.Height(kTerrainCameraX, kTerrainCameraY - e)) / (2 * e);
-  Vec3 uphill(hx, hy, 0);
+  Vec3 uphill(kLaunchGradX, kLaunchGradY, 0);
   if (uphill.LengthSquared() < 1e-6f) uphill = Vec3(1, 0, 0);
   world.wind = uphill.Normalised() * 6.0f;
   Serial.printf("[wind] %.2f %.2f 0\n", world.wind.x, world.wind.y);
@@ -121,10 +119,12 @@ static void read_input(bool crashed) {
 //------------------------------------------------------------------------------
 static void update_camera(float dt) {
   const Vec3 forward = glider.Body().rot.RowX();
-  const Vec3 want = glider.Body().pos - forward * 7.0f + Vec3(0, 0, 2.5f);
+  // Chase camera: 7 m behind, 3.5 m above, looking slightly down so the
+  // slope fills the lower part of the view.
+  const Vec3 want = glider.Body().pos - forward * 7.0f + Vec3(0, 0, 3.5f);
   const float k = 1.0f - expf(-dt * 6.0f);
   camera.pos += (want - camera.pos) * k;
-  camera.forward = (glider.Body().pos + forward * 2.0f - camera.pos).Normalised();
+  camera.forward = (glider.Body().pos + forward * 6.0f - camera.pos).Normalised();
   camera.up = Vec3(0, 0, 1);
   camera.Update();
 }
@@ -136,29 +136,29 @@ static const uint16_t SKY_HORIZON = RGB565(176, 206, 232);
 static void queue_hud(Renderer& r, float fps, float vario) {
   char buf[64];
   const uint16_t bg = TFT_BLACK;
-  r.FillRect(0, 0, 150, 34, bg);
+  r.FillRect(0, 0, 84, 28, bg);
   snprintf(buf, sizeof buf, "%4.1f m/s", glider.Speed());
-  r.Text(4, 2, buf, TFT_WHITE, 2);
+  r.Text(3, 2, buf, TFT_WHITE, 1);
   snprintf(buf, sizeof buf, "AGL %4.0f m",
            glider.Altitude() - terrain.Height(glider.Body().pos.x, glider.Body().pos.y));
-  r.Text(4, 18, buf, TFT_WHITE, 2);
+  r.Text(3, 11, buf, TFT_WHITE, 1);
 
-  r.FillRect(0, 40, 150, 16, bg);
-  snprintf(buf, sizeof buf, "vario %+4.1f m/s", vario);
-  r.Text(4, 42, buf, vario >= 0 ? TFT_GREEN : TFT_ORANGE, 2);
+  r.FillRect(0, 30, 84, 9, bg);
+  snprintf(buf, sizeof buf, "vario %+4.1f", vario);
+  r.Text(3, 31, buf, vario >= 0 ? TFT_GREEN : TFT_ORANGE, 1);
 
-  r.FillRect(SCR_W - 150, 0, 150, 16, bg);
-  r.Text(SCR_W - 8 - (int)strlen(inputName) * 12, 2, inputName,
-         rcValid ? TFT_GREEN : TFT_YELLOW, 2);
+  r.FillRect(SCR_W - 60, 0, 60, 9, bg);
+  r.Text(SCR_W - 3 - (int)strlen(inputName) * 6, 2, inputName,
+         rcValid ? TFT_GREEN : TFT_YELLOW, 1);
 
-  r.FillRect(SCR_W - 78, SCR_H - 16, 78, 14, bg);
+  r.FillRect(SCR_W - 45, SCR_H - 9, 45, 9, bg);
   snprintf(buf, sizeof buf, "%.0f fps", fps);
-  r.Text(SCR_W - 4 - (int)strlen(buf) * 12, SCR_H - 16, buf, TFT_DARKGREY, 2);
+  r.Text(SCR_W - 3 - (int)strlen(buf) * 6, SCR_H - 9, buf, TFT_DARKGREY, 1);
 
   if (touchActive) {
     r.Ring(86, 168, 40, TFT_DARKGREY);
     r.Ring(86, 168, 6, TFT_DARKGREY);
-    r.Dot(86 + (int)(touchStick.y * 40), 168 - (int)(touchStick.x * 40), 8, TFT_WHITE);
+    r.Dot(86 + (int)(touchStick.y * 40), 168 - (int)(touchStick.x * 40), 6, TFT_WHITE);
   }
 }
 
@@ -167,7 +167,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.5 ===");
+  Serial.println("=== PicaSim CYD 0.7 ===");
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
@@ -192,7 +192,7 @@ void setup() {
   camera.nearZ = 0.3f;
   camera.farZ = 500.0f;
 
-  glider.Init(kWeasel, Vec3(kTerrainCameraX, kTerrainCameraY, terrain.Height(kTerrainCameraX, kTerrainCameraY) + 30.0f), Mat3());
+  glider.Init(kWeasel, Vec3(kLaunchX, kLaunchY, kLaunchZ + 30.0f), Mat3());
   launch();
 
   Serial.printf("[sim] %s, mass %.3f kg, %d panels, heap %u\n", kWeasel.name, kWeasel.mass,
@@ -201,6 +201,13 @@ void setup() {
 
 //------------------------------------------------------------------------------
 void loop() {
+  // Serial commands: D = dump one frame, R = relaunch.
+  while (Serial.available() > 0) {
+    const int c = Serial.read();
+    if (c == 'D') RequestFrameDump();
+    if (c == 'R') launch();
+  }
+
   static uint32_t lastUs = micros();
   static float accum = 0;
   static float fps = 0, fpsAccum = 0;
@@ -237,7 +244,7 @@ void loop() {
 
   renderer.Begin(camera, display);
   renderer.SetSky(SKY_TOP, SKY_HORIZON);
-  terrain.Render(renderer, camera, glider.Body().pos, 44.0f, SKY_HORIZON);
+  terrain.Render(renderer, camera, glider.Body().pos, 120.0f, SKY_HORIZON);
   DrawGlider(renderer, glider);
   queue_hud(renderer, fps, vario);
 
@@ -252,8 +259,8 @@ void loop() {
       showCrash = false;
     } else {
       const char* msg = "CRASHED - tap to relaunch";
-      renderer.FillRect(0, SCR_H / 2 - 20, SCR_W, 40, TFT_BLACK);
-      renderer.Text((SCR_W - (int)strlen(msg) * 12) / 2, SCR_H / 2 - 8, msg, TFT_RED, 2);
+      renderer.FillRect(0, SCR_H / 2 - 6, SCR_W, 9, TFT_BLACK);
+      renderer.Text((SCR_W - (int)strlen(msg) * 6) / 2, SCR_H / 2 - 5, msg, TFT_RED, 1);
     }
   }
   renderer.Flush();
