@@ -31,10 +31,17 @@ for k in range(count):
     if len(data) != size:
         print("frame %d: got %d of %d" % (k, len(data), size))
         break
+    # Bands arrive bottom-to-top; reassemble in screen order.
+    BAND_ROWS = 16
+    bands = H // BAND_ROWS
+    ordered = bytearray(size)
+    for b in range(bands):
+        ordered[(bands - 1 - b) * W * BAND_ROWS * 2:(bands - b) * W * BAND_ROWS * 2] = \
+            data[b * W * BAND_ROWS * 2:(b + 1) * W * BAND_ROWS * 2]
     img = Image.new("RGB", (W, H))
     px = img.load()
     for i in range(W * H):
-        c = data[2 * i] | (data[2 * i + 1] << 8)
+        c = ordered[2 * i] | (ordered[2 * i + 1] << 8)
         px[i % W, i // W] = (((c >> 11) & 0x1F) * 255 // 31, ((c >> 5) & 0x3F) * 255 // 63,
                             (c & 0x1F) * 255 // 31)
     frames.append(img)

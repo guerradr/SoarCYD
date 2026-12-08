@@ -8,6 +8,7 @@
 namespace {
 bool requested = false;
 bool capturing = false;
+int bandsLeft = 0;
 }  // namespace
 
 void RequestFrameDump() { requested = true; }
@@ -16,14 +17,16 @@ class TftBandDisplay : public BandDisplay {
  public:
   explicit TftBandDisplay(TFT_eSPI& tft) : tft_(tft) {}
   void PushBand(int y, int h, const uint16_t* pixels) override {
-    // Start the dump on the first band of a frame, end it on the last one.
-    if (requested && y == 0) {
+    // Bands are pushed bottom-to-top, so capture by count, not by y: the dump
+    // tool reassembles them in reverse arrival order.
+    if (requested) {
       requested = false;
       capturing = true;
+      bandsLeft = 240 / h;
     }
     if (capturing) {
       Serial.write((const uint8_t*)pixels, 320 * h * 2);
-      if (y + h >= 240) capturing = false;
+      if (--bandsLeft <= 0) capturing = false;
       return;
     }
     tft_.pushImage(0, y, 320, h, pixels);

@@ -36,10 +36,19 @@ if len(data) != size:
     print("got %d of %d bytes" % (len(data), size))
     sys.exit(1)
 
+# Bands arrive bottom-to-top (the firmware renders that way for the column
+# raycaster); put them back in screen order.
+BAND_ROWS = 16
+bands = H // BAND_ROWS
+ordered = bytearray(size)
+for k in range(bands):
+    ordered[(bands - 1 - k) * W * BAND_ROWS * 2:(bands - k) * W * BAND_ROWS * 2] = \
+        data[k * W * BAND_ROWS * 2:(k + 1) * W * BAND_ROWS * 2]
+
 img = Image.new("RGB", (W, H))
 px = img.load()
 for i in range(W * H):
-    c = data[2 * i] | (data[2 * i + 1] << 8)  # RGB565 little-endian
+    c = ordered[2 * i] | (ordered[2 * i + 1] << 8)  # RGB565 little-endian
     px[i % W, i // W] = (((c >> 11) & 0x1F) * 255 // 31, ((c >> 5) & 0x3F) * 255 // 63,
                         (c & 0x1F) * 255 // 31)
 img.save(out)

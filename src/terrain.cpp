@@ -9,8 +9,8 @@
 namespace {
 const Vec3 kLight = Vec3(-0.45f, -0.35f, 0.82f).Normalised();
 
-inline uint16_t Shade(uint16_t base, const Vec3& n, float contour) {
-  const float d = (0.3f + 0.9f * Maximum(0.0f, n.Dot(kLight))) * (0.88f + 0.12f * contour);
+inline uint16_t Shade(uint16_t base, const Vec3& n) {
+  const float d = 0.3f + 0.9f * Maximum(0.0f, n.Dot(kLight));
   return ScaleColour(base, d);
 }
 
@@ -21,6 +21,114 @@ inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
   const int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
   return (uint16_t)(((int)(ar + (br - ar) * t) << 11) | ((int)(ag + (bg - ag) * t) << 5) |
                     (int)(ab + (bb - ab) * t));
+}
+
+// Bilinear height plus the local gradient, from the same four grid samples.
+float SampleHeight(const Terrain& t, float x, float y, float* gx, float* gy) {
+  const int N = Terrain::N;
+  const int16_t* h = t.Raw();
+  const Vec3 o = t.Origin();
+  const float cs = t.CellSize();
+  const float px = (x - o.x) / cs, py = (y - o.y) / cs;
+  int i = (int)floorf(px);
+  int j = (int)floorf(py);
+  if (i < 0) i = 0;
+  if (j < 0) j = 0;
+  if (i > N - 2) i = N - 2;
+  if (j > N - 2) j = N - 2;
+  const float fx = ClampToRange(px - i, 0.0f, 1.0f);
+  const float fy = ClampToRange(py - j, 0.0f, 1.0f);
+  const float h00 = h[j * N + i] * 0.01f, h10 = h[j * N + i + 1] * 0.01f;
+  const float h01 = h[(j + 1) * N + i] * 0.01f, h11 = h[(j + 1) * N + i + 1] * 0.01f;
+  const float a = h00 + (h10 - h00) * fx;
+  const float b = h01 + (h11 - h01) * fx;
+  if (gx) *gx = ((h10 - h00) * (1.0f - fy) + (h11 - h01) * fy) / cs;
+  if (gy) *gy = ((h01 - h00) * (1.0f - fx) + (h11 - h10) * fx) / cs;
+  return a + (b - a) * fy;
+}
+
+// Per-column march state for one frame, shared across the band calls.
+struct ColumnTerrain {
+  const Terrain* terrain;
+  Vec3 camPos;
+  float camZ;
+  float focal;
+  float sinPitch, cosPitch;
+  Vec3 heading, right;
+  uint16_t fogColour;
+  bool checker;
+  float maxDist;
+  float dist[SCR_W];   // current march distance per column
+  int16_t yTop[SCR_W];  // topmost row already covered per column
+};
+
+ColumnTerrain gColumns;
+
+// The heightfield raycaster: marches each column from near to far, drawing a
+// vertical span whenever a ground sample projects above everything drawn so
+// far. The ground comes out solid by construction - no triangles, no seams,
+// no LOD boundary. Called once per band, bottom band first.
+void DrawTerrainBand(int bandY, int bandH, uint16_t* colourBuf, uint16_t* depthBuf, void* ctx) {
+  ColumnTerrain& st = *(ColumnTerrain*)ctx;
+  const int bandBot = bandY + bandH;
+  if (bandY + bandH >= SCR_H) {
+    for (int x = 0; x != SCR_W; ++x) {
+      st.dist[x] = 0.6f;
+      st.yTop[x] = SCR_H;
+    }
+  }
+
+  const float focal = st.focal, sinP = st.sinPitch, cosP = st.cosPitch;
+  const uint16_t grass = RGB565(48, 96, 40);
+  const uint16_t dry = RGB565(120, 100, 52);
+  const uint16_t rock = RGB565(120, 110, 100);
+
+  for (int x = 0; x != SCR_W; ++x) {
+    const float t = ((float)x + 0.5f - SCR_W * 0.5f) / focal;
+    const float vx = st.heading.x + st.right.x * t;
+    const float vy = st.heading.y + st.right.y * t;
+    float s = st.dist[x];
+    int yTop = st.yTop[x];
+    int n = 0;
+    while (s < st.maxDist && yTop > bandY) {
+      const float wx = st.camPos.x + vx * s;
+      const float wy = st.camPos.y + vy * s;
+      float gx, gy;
+      const float hg = SampleHeight(*st.terrain, wx, wy, &gx, &gy);
+      const float dz = hg - st.camZ;
+      const float zview = cosP * s - sinP * dz;
+      if (zview > 0.3f) {
+        const float yview = sinP * s + cosP * dz;
+        int ys = (int)(SCR_H * 0.5f - focal * yview / zview);
+        if (ys < 0) ys = 0;
+        if (ys < yTop) {
+          uint16_t c;
+          if (st.checker) {
+            c = (n & 1) ? RGB565(255, 0, 255) : RGB565(0, 255, 0);
+          } else {
+            const Vec3 normal = Vec3(-gx, -gy, 1.0f).Normalised();
+            uint16_t base = Mix565(grass, dry, ClampToRange(hg / 55.0f, 0.0f, 1.0f));
+            base = Mix565(base, rock, ClampToRange((1.0f - normal.z) * 6.0f, 0.0f, 1.0f));
+            c = Shade(base, normal);
+            c = Mix565(c, st.fogColour, ClampToRange((zview - 40.0f) / 140.0f, 0.0f, 0.55f));
+          }
+          const uint16_t d16 = (uint16_t)ClampToRange(16384.0f / zview, 0.0f, 65535.0f);
+          int y0 = ys > bandY ? ys : bandY;
+          const int y1 = yTop < bandBot ? yTop : bandBot;
+          for (int y = y0; y < y1; ++y) {
+            colourBuf[(y - bandY) * SCR_W + x] = c;
+            depthBuf[(y - bandY) * SCR_W + x] = d16;
+          }
+          // Leave the part above this band for the next band call.
+          yTop = ys > bandY ? ys : bandY;
+        }
+      }
+      s += 0.4f + s * 0.03f;
+      ++n;
+    }
+    st.dist[x] = s;
+    st.yTop[x] = (int16_t)yTop;
+  }
 }
 }  // namespace
 
@@ -47,150 +155,24 @@ void Terrain::LoadBaked() {
 }
 
 //==============================================================================
-float Terrain::Height(float x, float y) const {
-  const float gx = (x - origin_.x) / cellSize_;
-  const float gy = (y - origin_.y) / cellSize_;
-  int i = (int)floorf(gx);
-  int j = (int)floorf(gy);
-  if (i < 0) i = 0;
-  if (j < 0) j = 0;
-  if (i > N - 2) i = N - 2;
-  if (j > N - 2) j = N - 2;
-  const float fx = ClampToRange(gx - i, 0.0f, 1.0f);
-  const float fy = ClampToRange(gy - j, 0.0f, 1.0f);
-  const float h00 = h_[j * N + i] * 0.01f;
-  const float h10 = h_[j * N + i + 1] * 0.01f;
-  const float h01 = h_[(j + 1) * N + i] * 0.01f;
-  const float h11 = h_[(j + 1) * N + i + 1] * 0.01f;
-  const float a = h00 + (h10 - h00) * fx;
-  const float b = h01 + (h11 - h01) * fx;
-  return a + (b - a) * fy;
-}
+float Terrain::Height(float x, float y) const { return SampleHeight(*this, x, y, nullptr, nullptr); }
 
 //==============================================================================
 void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius,
                      uint16_t fogColour, bool checkerDebug) const {
-  // Two nested grids on the same square: a fine one near the glider and a
-  // coarse one out to the fogged edge. Both are anchored to the world lattice,
-  // so vertices stay put as the glider moves and the grid only re-centres a
-  // whole cell at a time instead of swimming under the terrain every frame.
-  const float baseCell = cellSize_;      // heightmap resolution (10 m)
-  const float coarse = baseCell * 2.0f;   // outer mesh step (20 m)
-  const float fine = baseCell * 0.5f;     // inner mesh step (5 m)
-  const float cx = floorf(focus.x / coarse) * coarse;
-  const float cy = floorf(focus.y / coarse) * coarse;
-  const int halfIn = 8;                   // inner grid: +-40 m
-  const int halfOut = (int)(radius / coarse);  // outer grid: +-180 m
-  if (halfOut < 2) return;
-  const float innerR = halfIn * fine;
-
-  static int16_t idx[26 * 26];
-  static float hs[26 * 26];
-
-  const uint16_t grass = RGB565(48, 96, 40);
-  const uint16_t dry = RGB565(120, 100, 52);
-  const uint16_t rock = RGB565(120, 110, 100);
-
-  // Draws one square grid. `outer` marks the coarse one: its boundary ring is
-  // levelled to the ring's average height so the horizon is a clean horizontal
-  // line instead of a rhombus sawtooth, and cells fully inside the fine grid
-  // are skipped to avoid overlapping surfaces.
-  auto drawGrid = [&](float step, int half, bool outer) {
-    const int side = 2 * half + 1;
-    if (side > 26 || side * side > Renderer::MAX_VERTS - 128) return;
-    const float x0 = cx - half * step;
-    const float y0 = cy - half * step;
-    const float edgeR = half * step;
-
-    for (int j = 0; j != side; ++j)
-      for (int i = 0; i != side; ++i) hs[j * side + i] = Height(x0 + i * step, y0 + j * step);
-
-    if (outer) {
-      float ringSum = 0;
-      int ringCount = 0;
-      for (int j = 0; j != side; ++j) {
-        for (int i = 0; i != side; ++i) {
-          if (i == 0 || j == 0 || i == side - 1 || j == side - 1) {
-            ringSum += hs[j * side + i];
-            ++ringCount;
-          }
-        }
-      }
-      const float ringAvg = ringSum / (float)ringCount;
-      for (int j = 0; j != side; ++j) {
-        for (int i = 0; i != side; ++i) {
-          const float ex = fabsf(x0 + i * step - cx) / edgeR;
-          const float ey = fabsf(y0 + j * step - cy) / edgeR;
-          const float t = ClampToRange((Maximum(ex, ey) - 0.85f) / 0.15f, 0.0f, 1.0f);
-          hs[j * side + i] += (ringAvg - hs[j * side + i]) * t;
-        }
-      }
-    }
-
-    for (int j = 0; j != side; ++j) {
-      for (int i = 0; i != side; ++i) {
-        idx[j * side + i] = (int16_t)r.AddVertex(
-            Vec3(x0 + i * step, y0 + j * step, hs[j * side + i]));
-      }
-    }
-
-    // Smooth normal at a grid corner, from the neighbouring heights (no
-    // storage). +-2 cells of central difference: a wider stencil than the raw
-    // heightmap grid, so the shading reads as a surface, not per-facet noise.
-    auto cornerNormal = [&](int i, int j) {
-      const int i0 = i > 1 ? i - 2 : i, i1 = i + 2 < side ? i + 2 : i;
-      const int j0 = j > 1 ? j - 2 : j, j1 = j + 2 < side ? j + 2 : j;
-      const float gx = (hs[j * side + i1] - hs[j * side + i0]) / ((i1 - i0) * step);
-      const float gy = (hs[j1 * side + i] - hs[j0 * side + i]) / ((j1 - j0) * step);
-      return Vec3(-gx, -gy, 1.0f).Normalised();
-    };
-
-    // Per-vertex colour: height and slope shading, contour bands, distance fog.
-    for (int j = 0; j != side; ++j) {
-      for (int i = 0; i != side; ++i) {
-        const Vec3 n = cornerNormal(i, j);
-        const float h = hs[j * side + i];
-        const float slope = 1.0f - n.z;
-        uint16_t base = Mix565(grass, dry, ClampToRange(h / 55.0f, 0.0f, 1.0f));
-        base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
-        // Contour bands every 10 m: an up/down cue that survives weak contrast.
-        const float band = h / 10.0f;
-        const float frac = band - floorf(band);
-        const float contour = 1.0f - fabsf(frac - 0.5f) * 2.0f;
-        uint16_t colour = Shade(base, n, contour);
-        const Vec3 wp(x0 + i * step, y0 + j * step, h);
-        const float dist = (wp - cam.pos).Length();
-        const float fog = ClampToRange((dist - 60.0f) / 140.0f, 0.0f, 0.55f);
-        colour = Mix565(colour, fogColour, fog);
-        r.SetVertexColour(idx[j * side + i], colour);
-      }
-    }
-
-    // Debug: alternate bright colours per grid cell, so holes in the surface
-    // are obvious at a glance on the real panel (serial command G toggles it).
-    const uint16_t checkA = RGB565(255, 0, 255);
-    const uint16_t checkB = RGB565(0, 255, 0);
-    for (int j = 0; j + 1 < side; ++j) {
-      for (int i = 0; i + 1 < side; ++i) {
-        if (outer) {
-          const float xa = fabsf(x0 + i * step - cx), xb = fabsf(x0 + (i + 1) * step - cx);
-          const float ya = fabsf(y0 + j * step - cy), yb = fabsf(y0 + (j + 1) * step - cy);
-          if (Maximum(xa, xb) < innerR && Maximum(ya, yb) < innerR) continue;
-        }
-        const int a = idx[j * side + i], b = idx[j * side + i + 1];
-        const int c = idx[(j + 1) * side + i + 1], d = idx[(j + 1) * side + i];
-        if (checkerDebug) {
-          const uint16_t col = ((i + j) & 1) ? checkA : checkB;
-          r.AddTriangle(a, b, c, col);
-          r.AddTriangle(a, c, d, col);
-        } else {
-          r.AddTriangleSmooth(a, b, c);
-          r.AddTriangleSmooth(a, c, d);
-        }
-      }
-    }
-  };
-
-  drawGrid(fine, halfIn, false);
-  drawGrid(coarse, halfOut, true);
+  (void)focus;
+  ColumnTerrain& st = gColumns;
+  st.terrain = this;
+  st.camPos = cam.pos;
+  st.camZ = cam.pos.z;
+  st.focal = (SCR_H * 0.5f) / tanf(cam.fovY * 0.5f);
+  // Camera pitch below horizontal, and the horizontal heading / screen right.
+  st.sinPitch = -cam.forward.z;
+  st.cosPitch = sqrtf(Maximum(0.0f, 1.0f - st.sinPitch * st.sinPitch));
+  st.heading = Vec3(cam.view.r2.x, cam.view.r2.y, 0.0f).Normalised();
+  st.right = Vec3(cam.view.r0.x, cam.view.r0.y, 0.0f).Normalised();
+  st.maxDist = radius;
+  st.fogColour = fogColour;
+  st.checker = checkerDebug;
+  r.SetBackgroundSpans(DrawTerrainBand, &st);
 }

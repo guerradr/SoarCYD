@@ -378,7 +378,7 @@ void Renderer::Flush() {
   const bool groundFill = hasGround_ && fabsf(cam_.up.z) > 0.1f;
   const int horizonY = (int)(SCR_H * 0.5f + focal * (cam_.forward.z / cam_.up.z));
 
-  for (int band = 0; band != NUM_BANDS; ++band) {
+  for (int band = NUM_BANDS - 1; band >= 0; --band) {
     const int bandY = band * BAND_HEIGHT;
 
     for (int row = 0; row != BAND_HEIGHT; ++row) {
@@ -389,6 +389,11 @@ void Renderer::Flush() {
       for (int x = 0; x != SCR_W; ++x) dst[x] = c;
     }
     memset(depthBuf, 0, sizeof(depthBuf));
+
+    // Span sources (raycast terrain) draw before the 3D triangles so the
+    // glider composites over them through the depth buffer. Bands arrive
+    // bottom-to-top, which their column marching relies on.
+    if (bgFn_) bgFn_(bandY, BAND_HEIGHT, colourBuf, depthBuf, bgCtx_);
 
     for (int i = 0; i != nt_; ++i) {
       const STri& t = tris_[i];

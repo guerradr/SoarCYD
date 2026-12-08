@@ -40,6 +40,16 @@ struct RenderSVert {
 
 class Renderer {
  public:
+  // Optional per-band span source (e.g. raycast terrain). Called once per band
+  // after the background fill, before the 3D triangles. Bands are delivered
+  // bottom-to-top: bandY decreases by bandH on each call.
+  typedef void (*BandSpanFn)(int bandY, int bandH, uint16_t* colourBuf, uint16_t* depthBuf,
+                             void* ctx);
+  void SetBackgroundSpans(BandSpanFn fn, void* ctx) {
+    bgFn_ = fn;
+    bgCtx_ = ctx;
+  }
+
   void Begin(const Camera& camera, BandDisplay* display);
   // Adds a world-space vertex, returns its index in this frame's batch.
   int AddVertex(const Vec3& world);
@@ -117,6 +127,8 @@ class Renderer {
   int nv_ = 0, nt_ = 0, nc_ = 0, no_ = 0;
   int dropped_ = 0;
   bool wireframe_ = false;
+  BandSpanFn bgFn_ = nullptr;
+  void* bgCtx_ = nullptr;
 };
 
 #endif
