@@ -169,6 +169,18 @@ static void queue_hud(Renderer& r, float fps, float vario) {
 }
 
 //------------------------------------------------------------------------------
+// Paints solid full-screen colours straight through TFT_eSPI. If these look
+// clean on the panel, the display path is fine and any artifacts come from the
+// renderer; if not, the panel/SPI setup is the problem. Serial command: T.
+static void display_self_test() {
+  const uint16_t cols[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE, TFT_BLACK};
+  for (int i = 0; i != 5; ++i) {
+    tft.fillScreen(cols[i]);
+    delay(400);
+  }
+}
+
+//------------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -212,6 +224,7 @@ void loop() {
     const int c = Serial.read();
     if (c == 'D') RequestFrameDump();
     if (c == 'R') launch();
+    if (c == 'T') display_self_test();
   }
 
   static uint32_t lastUs = micros();
