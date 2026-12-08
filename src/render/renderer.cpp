@@ -1,0 +1,193 @@
+#include "renderer.h"
+
+#include <math.h>
+#include <string.h>
+
+namespace {
+inline float FocalLength(const Camera& cam) {
+  return (SCR_H * 0.5f) / tanf(cam.fovY * 0.5f);
+}
+
+inline RenderSVert ProjectPoint(float focal, const RenderVVert& v) {
+  RenderSVert s;
+  const float iz = 1.0f / v.z;
+  s.x = SCR_W * 0.5f + focal * v.x * iz;
+  s.y = SCR_H * 0.5f - focal * v.y * iz;
+  s.invw = iz;
+  return s;
+}
+
+inline RenderVVert LerpV(const RenderVVert& a, const RenderVVert& b, float t) {
+  return RenderVVert{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+
+inline uint16_t Lerp565(uint16_t a, uint16_t b, float t) {
+  const int ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
+  const int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
+  const int r = (int)(ar + (br - ar) * t);
+  const int g = (int)(ag + (bg - ag) * t);
+  const int bl = (int)(ab + (bb - ab) * t);
+  return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+}  // namespace
+
+//==============================================================================
+void Camera::Update() {
+  forward.Normalise();
+  Vec3 u = up - forward * up.Dot(forward);
+  if (u.LengthSquared() < 1e-8f) u = fabsf(forward.z) < 0.9f ? Vec3(0, 0, 1) : Vec3(0, 1, 0);
+  u.Normalise();
+  // True screen right in PicaSim's world (X forward, Y left, Z up).
+  const Vec3 r = forward.Cross(u);
+  view = Mat3(r, u, forward);
+  up = u;
+}
+
+//==============================================================================
+void Renderer::Begin(const Camera& camera, BandDisplay* display) {
+  cam_ = camera;
+  display_ = display;
+  nv_ = nt_ = nc_ = 0;
+}
+
+//==============================================================================
+int Renderer::AddVertex(const Vec3& world) {
+  if (nv_ >= MAX_VERTS) return MAX_VERTS - 1;
+  const Vec3 d = world - cam_.pos;
+  RenderVVert& v = vv_[nv_];
+  v.x = cam_.view.r0.Dot(d);
+  v.y = cam_.view.r1.Dot(d);
+  v.z = cam_.view.r2.Dot(d);
+  sv_[nv_] = ProjectPoint(FocalLength(cam_), v);
+  return nv_++;
+}
+
+//==============================================================================
+void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c, uint16_t colour) {
+  if (nc_ >= MAX_CLIPPED) return;
+  const float focal = FocalLength(cam_);
+  CTri& t = clipped_[nc_++];
+  t.colour = colour;
+  t.s[0] = ProjectPoint(focal, a);
+  t.s[1] = ProjectPoint(focal, b);
+  t.s[2] = ProjectPoint(focal, c);
+}
+
+//==============================================================================
+void Renderer::AddTriangle(int i0, int i1, int i2, uint16_t colour) {
+  const RenderVVert in[3] = {vv_[i0], vv_[i1], vv_[i2]};
+  const float nearZ = cam_.nearZ;
+  int inside = 0;
+  for (int i = 0; i != 3; ++i) inside += in[i].z >= nearZ ? 1 : 0;
+  if (inside == 0) return;
+
+  if (inside == 3) {
+    if (nt_ >= MAX_TRIS) return;
+    STri& t = tris_[nt_++];
+    t.colour = colour;
+    t.v[0] = (uint16_t)i0;
+    t.v[1] = (uint16_t)i1;
+    t.v[2] = (uint16_t)i2;
+    return;
+  }
+
+  // Near-plane clip (Sutherland-Hodgman), then fan-triangulate.
+  RenderVVert poly[4];
+  int n = 0;
+  for (int i = 0; i != 3; ++i) {
+    const RenderVVert& a = in[i];
+    const RenderVVert& b = in[(i + 1) % 3];
+    const float da = a.z - nearZ;
+    const float db = b.z - nearZ;
+    if (da >= 0.0f) poly[n++] = a;
+    if ((da >= 0.0f) != (db >= 0.0f)) {
+      const float t = da / (da - db);
+      poly[n++] = LerpV(a, b, t);
+    }
+  }
+  for (int i = 1; i + 1 < n; ++i) AddClipped(poly[0], poly[i], poly[i + 1], colour);
+}
+
+//==============================================================================
+void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, const RenderSVert& c, uint16_t colour,
+                                 uint16_t* colourBuf, uint16_t* depthBuf, int bandY, int bandH) {
+  const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  if (area == 0.0f) return;
+  const float invArea = 1.0f / area;
+
+  const float minX = a.x < b.x ? (a.x < c.x ? a.x : c.x) : (b.x < c.x ? b.x : c.x);
+  const float maxX = a.x > b.x ? (a.x > c.x ? a.x : c.x) : (b.x > c.x ? b.x : c.x);
+  const float minY = a.y < b.y ? (a.y < c.y ? a.y : c.y) : (b.y < c.y ? b.y : c.y);
+  const float maxY = a.y > b.y ? (a.y > c.y ? a.y : c.y) : (b.y > c.y ? b.y : c.y);
+
+  int y0 = (int)ceilf(minY);
+  int y1 = (int)floorf(maxY);
+  if (y0 < bandY) y0 = bandY;
+  if (y1 > bandY + bandH - 1) y1 = bandY + bandH - 1;
+  int x0 = (int)ceilf(minX);
+  int x1 = (int)floorf(maxX);
+  if (x0 < 0) x0 = 0;
+  if (x1 > SCR_W - 1) x1 = SCR_W - 1;
+  if (y0 > y1 || x0 > x1) return;
+
+  // Edge functions E(p) = (b-a) x (p-a); each is proportional to the opposite vertex's weight.
+  const float e0dx = b.x - a.x, e0dy = b.y - a.y;
+  const float e1dx = c.x - b.x, e1dy = c.y - b.y;
+  const float e2dx = a.x - c.x, e2dy = a.y - c.y;
+
+  for (int y = y0; y <= y1; ++y) {
+    const float py = (float)y + 0.5f;
+    const float px = (float)x0 + 0.5f;
+    float w0 = e0dx * (py - a.y) - e0dy * (px - a.x);
+    float w1 = e1dx * (py - b.y) - e1dy * (px - b.x);
+    float w2 = e2dx * (py - c.y) - e2dy * (px - c.x);
+
+    const int row = (y - bandY) * SCR_W;
+    uint16_t* col = colourBuf + row;
+    uint16_t* dep = depthBuf + row;
+    for (int x = x0; x <= x1; ++x) {
+      if ((w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) || (w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f)) {
+        const float invw = (w0 * a.invw + w1 * b.invw + w2 * c.invw) * invArea;
+        const uint16_t d = (uint16_t)ClampToRange(invw * 16384.0f, 0.0f, 65535.0f);
+        if (d > dep[x]) {
+          dep[x] = d;
+          col[x] = colour;
+        }
+      }
+      w0 += e0dx;
+      w1 += e1dx;
+      w2 += e2dx;
+    }
+  }
+}
+
+//==============================================================================
+void Renderer::Flush() {
+  static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
+  static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
+
+  for (int band = 0; band != NUM_BANDS; ++band) {
+    const int bandY = band * BAND_HEIGHT;
+
+    for (int row = 0; row != BAND_HEIGHT; ++row) {
+      const int y = bandY + row;
+      const float t = (float)y / (float)(SCR_H - 1);
+      const uint16_t c = Lerp565(skyTop_, skyHorizon_, t);
+      uint16_t* dst = colourBuf + row * SCR_W;
+      for (int x = 0; x != SCR_W; ++x) dst[x] = c;
+    }
+    memset(depthBuf, 0, sizeof(depthBuf));
+
+    for (int i = 0; i != nt_; ++i) {
+      const STri& t = tris_[i];
+      RasteriseTriangle(sv_[t.v[0]], sv_[t.v[1]], sv_[t.v[2]], t.colour, colourBuf, depthBuf, bandY,
+                        BAND_HEIGHT);
+    }
+    for (int i = 0; i != nc_; ++i) {
+      const CTri& t = clipped_[i];
+      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.colour, colourBuf, depthBuf, bandY, BAND_HEIGHT);
+    }
+
+    if (display_) display_->PushBand(bandY, BAND_HEIGHT, colourBuf);
+  }
+}

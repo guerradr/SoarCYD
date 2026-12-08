@@ -1,0 +1,82 @@
+// Banded software 3D renderer for the CYD.
+//
+// No full framebuffer: geometry is collected for the frame, then rasterised
+// BAND_HEIGHT rows at a time and pushed to the display. A 16-bit depth buffer
+// per band gives correct occlusion.
+#ifndef PICASIM_RENDERER_H
+#define PICASIM_RENDERER_H
+
+#include "../config.h"
+#include "../math3d.h"
+#include "display.h"
+
+struct Camera {
+  Vec3 pos, forward, up;
+  float fovY = 1.0f;  // radians
+  float nearZ = 0.3f, farZ = 600.0f;
+  Mat3 view;  // rows: right, up, forward
+  void Update();
+};
+
+// RGB565 helpers.
+inline uint16_t RGB565(int r, int g, int b) {
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+inline uint16_t ScaleColour(uint16_t c, float s) {
+  if (s <= 0.0f) return 0;
+  if (s > 1.0f) s = 1.0f;
+  const int r = (int)(((c >> 11) & 0x1F) * s * 8.0f);
+  const int g = (int)(((c >> 5) & 0x3F) * s * 4.0f);
+  const int b = (int)((c & 0x1F) * s * 8.0f);
+  return RGB565(r, g, b);
+}
+
+struct RenderVVert {
+  float x, y, z;  // view space, +z forward
+};
+struct RenderSVert {
+  float x, y, invw;
+};
+
+class Renderer {
+ public:
+  void Begin(const Camera& camera, BandDisplay* display);
+  // Adds a world-space vertex, returns its index in this frame's batch.
+  int AddVertex(const Vec3& world);
+  void AddTriangle(int i0, int i1, int i2, uint16_t colour);
+  void Flush();  // rasterise all bands and push them
+
+  void SetSky(uint16_t top, uint16_t horizon) { skyTop_ = top; skyHorizon_ = horizon; }
+  int NumTriangles() const { return nt_ + nc_; }
+
+  static const int MAX_VERTS = 800;
+  static const int MAX_TRIS = 1800;
+  static const int MAX_CLIPPED = 64;
+
+ private:
+  struct STri {
+    uint16_t v[3];
+    uint16_t colour;
+  };
+  struct CTri {
+    RenderSVert s[3];
+    uint16_t colour;
+  };
+
+  void AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
+                  uint16_t colour);
+  void RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, const RenderSVert& c,
+                         uint16_t colour, uint16_t* colourBuf, uint16_t* depthBuf, int bandY,
+                         int bandH);
+
+  Camera cam_;
+  BandDisplay* display_ = nullptr;
+  uint16_t skyTop_ = 0x02B5, skyHorizon_ = 0x867D;
+  RenderVVert vv_[MAX_VERTS];
+  RenderSVert sv_[MAX_VERTS];
+  STri tris_[MAX_TRIS];
+  CTri clipped_[MAX_CLIPPED];
+  int nv_ = 0, nt_ = 0, nc_ = 0;
+};
+
+#endif

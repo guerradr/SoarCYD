@@ -1,0 +1,107 @@
+#include "terrain.h"
+
+#include <math.h>
+
+#include "render/renderer.h"
+
+namespace {
+const Vec3 kLight = Vec3(-0.45f, -0.35f, 0.82f).Normalised();
+
+inline uint16_t Shade(uint16_t base, const Vec3& n) {
+  const float d = 0.35f + 0.65f * Maximum(0.0f, n.Dot(kLight));
+  return ScaleColour(base, d);
+}
+
+inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
+  if (t < 0.0f) t = 0.0f;
+  if (t > 1.0f) t = 1.0f;
+  const int ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
+  const int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
+  return (uint16_t)(((int)(ar + (br - ar) * t) << 11) | ((int)(ag + (bg - ag) * t) << 5) |
+                    (int)(ab + (bb - ab) * t));
+}
+}  // namespace
+
+//==============================================================================
+void Terrain::LoadProcedural() {
+  for (int j = 0; j != N; ++j) {
+    for (int i = 0; i != N; ++i) {
+      const float x = origin_.x + i * cellSize_;
+      const float y = origin_.y + j * cellSize_;
+      float h = 38.0f * expf(-(x * x * 0.0007f + y * y * 0.00016f));
+      h += 5.0f * sinf(x * 0.055f) * cosf(y * 0.041f);
+      h += 0.03f * y;
+      if (h < -15.0f) h = -15.0f;
+      h_[j * N + i] = (int16_t)(h * 100.0f);
+    }
+  }
+}
+
+//==============================================================================
+float Terrain::Height(float x, float y) const {
+  const float gx = (x - origin_.x) / cellSize_;
+  const float gy = (y - origin_.y) / cellSize_;
+  int i = (int)floorf(gx);
+  int j = (int)floorf(gy);
+  if (i < 0) i = 0;
+  if (j < 0) j = 0;
+  if (i > N - 2) i = N - 2;
+  if (j > N - 2) j = N - 2;
+  const float fx = ClampToRange(gx - i, 0.0f, 1.0f);
+  const float fy = ClampToRange(gy - j, 0.0f, 1.0f);
+  const float h00 = h_[j * N + i] * 0.01f;
+  const float h10 = h_[j * N + i + 1] * 0.01f;
+  const float h01 = h_[(j + 1) * N + i] * 0.01f;
+  const float h11 = h_[(j + 1) * N + i + 1] * 0.01f;
+  const float a = h00 + (h10 - h00) * fx;
+  const float b = h01 + (h11 - h01) * fx;
+  return a + (b - a) * fy;
+}
+
+//==============================================================================
+void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius) const {
+  const float cell = 4.0f;
+  const int half = (int)(radius / cell);
+  if (half < 2) return;
+  const int side = 2 * half + 1;
+  if (side > 26 || (int)(side * side) > Renderer::MAX_VERTS - 128) return;
+
+  const int ci = (int)floorf((focus.x - origin_.x) / cellSize_);
+  const int cj = (int)floorf((focus.y - origin_.y) / cellSize_);
+  const float x0 = origin_.x + (ci - half) * cellSize_;
+  const float y0 = origin_.y + (cj - half) * cellSize_;
+
+  static int16_t idx[26 * 26];
+  static float hs[26 * 26];
+  for (int j = 0; j != side; ++j) {
+    for (int i = 0; i != side; ++i) {
+      const float x = x0 + i * cell;
+      const float y = y0 + j * cell;
+      const float h = Height(x, y);
+      hs[j * side + i] = h;
+      idx[j * side + i] = (int16_t)r.AddVertex(Vec3(x, y, h));
+    }
+  }
+
+  const uint16_t grass = RGB565(66, 112, 48);
+  const uint16_t rock = RGB565(122, 112, 96);
+  const uint16_t dry = RGB565(140, 128, 82);
+
+  for (int j = 0; j + 1 < side; ++j) {
+    for (int i = 0; i + 1 < side; ++i) {
+      const int a = idx[j * side + i], b = idx[j * side + i + 1];
+      const int c = idx[(j + 1) * side + i + 1], d = idx[(j + 1) * side + i];
+      const float hAvg = 0.25f * (hs[j * side + i] + hs[j * side + i + 1] +
+                                 hs[(j + 1) * side + i + 1] + hs[(j + 1) * side + i]);
+      const float dx = hs[j * side + i + 1] - hs[j * side + i];
+      const float dy = hs[(j + 1) * side + i] - hs[j * side + i];
+      const Vec3 n = Vec3(-dx, -dy, cell).Normalised();
+      const float slope = 1.0f - n.z;
+      uint16_t base = Mix565(grass, dry, ClampToRange(hAvg / 55.0f, 0.0f, 1.0f));
+      base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
+      r.AddTriangle(a, b, c, Shade(base, n));
+      r.AddTriangle(a, c, d, Shade(base, n));
+    }
+  }
+  (void)cam;
+}
