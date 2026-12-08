@@ -323,6 +323,30 @@ static void display_self_test() {
 }
 
 //------------------------------------------------------------------------------
+// Paints colour bars through the SAME band push the game uses (unlike T, which
+// goes through fillScreen). If the game looks garbled but these bars are clean,
+// the fault is upstream of the push; if the bars are also broken, the push or
+// the panel wiring is at fault. Serial command: Y.
+static void band_self_test() {
+  static uint16_t buf[SCR_W * BAND_HEIGHT];
+  const uint16_t bars[8] = {RGB565(255, 0, 0),   RGB565(0, 255, 0),  RGB565(0, 0, 255),
+                            RGB565(255, 255, 255), RGB565(255, 255, 0), RGB565(0, 255, 255),
+                            RGB565(255, 0, 255), RGB565(40, 40, 40)};
+  for (int band = NUM_BANDS - 1; band >= 0; --band) {
+    for (int row = 0; row != BAND_HEIGHT; ++row) {
+      uint16_t* dst = buf + row * SCR_W;
+      for (int x = 0; x != SCR_W; ++x) {
+        // Eight equal bars, plus a one-pixel white line at the left edge so a
+        // horizontal shift is obvious too.
+        dst[x] = (x < 2) ? RGB565(255, 255, 255) : bars[x * 8 / SCR_W];
+      }
+    }
+    display->PushBand(band * BAND_HEIGHT, BAND_HEIGHT, buf);
+  }
+  Serial.println("[disp] band self-test bars pushed");
+}
+
+//------------------------------------------------------------------------------
 static const char* ResetReasonName(int r) {
   switch (r) {
     case 1: return "power-on";
@@ -356,9 +380,11 @@ void setup() {
   tft.init();
   tft.setRotation(1);
   tft.invertDisplay(false);
-  // Pixels are byte-swapped by the band display, so TFT_eSPI must not do it
-  // again (see PushBand: this keeps the fast block push path).
-  tft.setSwapBytes(false);
+  // TFT_eSPI swaps the bytes of pushed pixels itself (the v0.18 behaviour that
+  // was confirmed on this panel). The v0.19 experiment of swapping in RAM and
+  // pushing with DMA verified perfectly in the serial dumps but garbled the
+  // panel, so it is reverted.
+  tft.setSwapBytes(true);
 
   touchSpi.begin(TOUCH_SPI_SCLK, TOUCH_SPI_MISO, TOUCH_SPI_MOSI, TOUCH_SPI_CS);
   touch.begin(touchSpi);
@@ -395,6 +421,7 @@ void loop() {
     if (c == 'D') RequestFrameDump();
     if (c == 'R') launch();
     if (c == 'T') display_self_test();
+    if (c == 'Y') band_self_test();
     if (c == 'W') wireDebug = !wireDebug;
     if (c == 'G') checkerDebug = !checkerDebug;
     if (c == 'M') {

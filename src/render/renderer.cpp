@@ -483,14 +483,9 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
 
 //==============================================================================
 void Renderer::Flush() {
-  // Three band buffers: the band being rasterised, the one being transmitted,
-  // and the previous one whose transfer may still be finishing. Reusing a
-  // buffer three bands later is always safe, and it lets the SPI transfer of
-  // one band overlap the rasterising of the next.
-  static uint16_t colourBuf[3][SCR_W * BAND_HEIGHT];
+  static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
   static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
   rasterUs_ = pushUs_ = 0;
-  int slot = 0;
 
   // Horizon row: where a horizontal view ray projects. This camera has no
   // roll, so the horizon is a single row. Everything below it is ground.
@@ -504,8 +499,7 @@ void Renderer::Flush() {
 
   for (int band = NUM_BANDS - 1; band >= 0; --band) {
     const int bandY = band * BAND_HEIGHT;
-    uint16_t* colour = colourBuf[slot];
-    slot = (slot + 1) % 3;
+    uint16_t* colour = colourBuf;
     const uint32_t tRaster = FlushNowUs();
 
     for (int row = 0; row != BAND_HEIGHT; ++row) {
@@ -541,12 +535,7 @@ void Renderer::Flush() {
     const uint32_t tPush = FlushNowUs();
     rasterUs_ += tPush - tRaster;
 
-    if (display_) {
-      // By now the previous band has been transmitting for a whole raster
-      // pass, so this usually returns at once.
-      display_->Wait();
-      display_->PushBand(bandY, BAND_HEIGHT, colour);
-    }
+    if (display_) display_->PushBand(bandY, BAND_HEIGHT, colour);
     pushUs_ += FlushNowUs() - tPush;
   }
 }
