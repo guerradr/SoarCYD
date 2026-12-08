@@ -372,13 +372,19 @@ void Renderer::Flush() {
   static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
   static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
 
+  // Horizon row: where a horizontal view ray projects. This camera has no
+  // roll, so the horizon is a single row. Everything below it is ground.
+  const float focal = FocalLength(cam_);
+  const bool groundFill = hasGround_ && fabsf(cam_.up.z) > 0.1f;
+  const int horizonY = (int)(SCR_H * 0.5f + focal * (cam_.forward.z / cam_.up.z));
+
   for (int band = 0; band != NUM_BANDS; ++band) {
     const int bandY = band * BAND_HEIGHT;
 
     for (int row = 0; row != BAND_HEIGHT; ++row) {
       const int y = bandY + row;
       const float t = (float)y / (float)(SCR_H - 1);
-      const uint16_t c = Lerp565(skyTop_, skyHorizon_, t);
+      const uint16_t c = groundFill && y > horizonY ? ground_ : Lerp565(skyTop_, skyHorizon_, t);
       uint16_t* dst = colourBuf + row * SCR_W;
       for (int x = 0; x != SCR_W; ++x) dst[x] = c;
     }

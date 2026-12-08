@@ -153,3 +153,28 @@ the display self test.
 - ST7789 at 320x240 over SPI: a full frame is 150 KB, ~15 ms of SPI at 80 MHz,
   ~30 ms at 40 MHz. ~20 fps measured.
 - Keep the proven TFT_eSPI pin/colour setup from the StickTime CYD port.
+
+## 9. v0.13 / v0.14 outcome (after this handover)
+
+The hypotheses ranked in section 4 were attacked in order:
+
+- World-anchored terrain grid (snapped to the heightmap lattice) - stops the
+  per-frame swimming (`v0.13`).
+- Conservative (watertight) rasterisation with an epsilon edge test - no 1 px
+  cracks by construction (`v0.13`).
+- Smoother normals (+-2-cell stencil), contour bands every 10 m, stronger
+  hillshade (`v0.13`).
+- Two-level LOD mesh: 5 m cells to +-40 m, 20 m cells to +-180 m, same vertex
+  and triangle budget as before (`v0.14`).
+- Ground backdrop: everything below the horizon row is filled with ground haze
+  instead of sky - looking down a valley previously showed sky under the
+  horizon (`v0.14`).
+- Flat horizon ring: the outer mesh ring is levelled to its average height, so
+  the terrain silhouette is a horizontal line (`v0.14`).
+- Fog now goes to a grey-green ground haze (not sky), capped at 0.55 (`v0.14`).
+- Palette reworked to richer greens/browns for the small panel (`v0.14`).
+
+Debug modes on the serial console: `W` = wireframe, `G` = per-cell checker.
+Measured after `v0.14`: 20 fps, heap 246644, `drop 0`, 774 vertices.
+Still open: whether the panel now reads as a solid slope - that needs the
+owner's eyes on the real display.

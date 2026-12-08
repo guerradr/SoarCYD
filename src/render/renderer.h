@@ -55,6 +55,13 @@ class Renderer {
   void SetWireframe(bool on) { wireframe_ = on; }
 
   void SetSky(uint16_t top, uint16_t horizon) { skyTop_ = top; skyHorizon_ = horizon; }
+  // Fills everything below the horizon line with this colour before geometry.
+  // The terrain mesh only reaches 120 m, so looking down a valley would show
+  // sky under the horizon without it.
+  void SetGroundBackdrop(uint16_t colour) {
+    ground_ = colour;
+    hasGround_ = true;
+  }
   int NumTriangles() const { return nt_ + nc_; }
   int NumVertices() const { return nv_; }
   int DroppedTriangles() const { return dropped_; }
@@ -99,6 +106,8 @@ class Renderer {
   Camera cam_;
   BandDisplay* display_ = nullptr;
   uint16_t skyTop_ = 0x02B5, skyHorizon_ = 0x867D;
+  uint16_t ground_ = 0;
+  bool hasGround_ = false;
   RenderVVert vv_[MAX_VERTS];
   RenderSVert sv_[MAX_VERTS];
   uint16_t vcol_[MAX_VERTS];

@@ -138,6 +138,9 @@ static void update_camera(float dt) {
 //------------------------------------------------------------------------------
 static const uint16_t SKY_TOP = RGB565(38, 92, 176);
 static const uint16_t SKY_HORIZON = RGB565(176, 206, 232);
+// Distant ground fades to this, not to the sky: a grey-green haze that stays
+// clearly darker than the sky on the small panel.
+static const uint16_t GROUND_HAZE = RGB565(125, 140, 125);
 
 static void queue_hud(Renderer& r, float fps, float vario) {
   char buf[64];
@@ -268,8 +271,9 @@ void loop() {
 
   renderer.Begin(camera, display);
   renderer.SetSky(SKY_TOP, SKY_HORIZON);
+  renderer.SetGroundBackdrop(GROUND_HAZE);
   renderer.SetWireframe(wireDebug);
-  terrain.Render(renderer, camera, glider.Body().pos, 120.0f, SKY_HORIZON, checkerDebug);
+  terrain.Render(renderer, camera, glider.Body().pos, 180.0f, GROUND_HAZE, checkerDebug);
   DrawGliderShadow(renderer, glider, terrain);
   DrawGlider(renderer, glider);
   queue_hud(renderer, fps, vario);
