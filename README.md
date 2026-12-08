@@ -20,8 +20,11 @@ the LCD. Everything runs in the ESP32's internal memory.
 | Device frame output | verified by streaming a real frame over serial (`tools/frame_dump.py`) |
 | Display image, touch mapping | not verifiable from the serial link; needs eyes on the panel |
 
-There is no board attached to this machine, so hardware behaviour (panel
-inversion, touch mapping, S.Bus wiring) still needs a real CYD.
+The firmware is flashed and running on the connected CYD (COM5): it boots,
+flies, reads the DSM2 satellite and streams its rendered frames back over
+serial for checking. What cannot be verified from a serial link is what the
+panel actually looks like - the open ground-rendering issue is documented for
+handover in [`docs/HANDOVER-ground.md`](docs/HANDOVER-ground.md).
 
 ## What is PicaSim and what was reused
 
