@@ -69,7 +69,68 @@ int Renderer::AddVertex(const Vec3& world) {
 }
 
 //==============================================================================
-void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c, uint16_t colour) {
+void Renderer::SetVertexColour(int index, uint16_t colour) {
+  if (index >= 0 && index < MAX_VERTS) vcol_[index] = colour;
+}
+
+//==============================================================================
+void Renderer::AddTriangleSmooth(int i0, int i1, int i2) {
+  const RenderVVert in[3] = {vv_[i0], vv_[i1], vv_[i2]};
+  const uint16_t colours[3] = {vcol_[i0], vcol_[i1], vcol_[i2]};
+  const float nearZ = cam_.nearZ;
+  int inside = 0;
+  for (int i = 0; i != 3; ++i) inside += in[i].z >= nearZ ? 1 : 0;
+  if (inside == 0) return;
+
+  if (inside == 3) {
+    if (nt_ >= MAX_TRIS) {
+      dropped_++;
+      return;
+    }
+    STri& t = tris_[nt_++];
+    t.v[0] = (uint16_t)i0;
+    t.v[1] = (uint16_t)i1;
+    t.v[2] = (uint16_t)i2;
+    return;
+  }
+
+  // Near-plane clip (Sutherland-Hodgman), then fan-triangulate.
+  RenderVVert poly[4];
+  uint16_t polyCol[4];
+  int n = 0;
+  for (int i = 0; i != 3; ++i) {
+    const RenderVVert& a = in[i];
+    const RenderVVert& b = in[(i + 1) % 3];
+    const uint16_t ca = colours[i];
+    const float da = a.z - nearZ;
+    const float db = b.z - nearZ;
+    if (da >= 0.0f) {
+      polyCol[n] = ca;
+      poly[n++] = a;
+    }
+    if ((da >= 0.0f) != (db >= 0.0f)) {
+      const float t = da / (da - db);
+      polyCol[n] = ca;
+      poly[n++] = LerpV(a, b, t);
+    }
+  }
+  for (int i = 1; i + 1 < n; ++i) {
+    const uint16_t triCol[3] = {polyCol[0], polyCol[i], polyCol[i + 1]};
+    AddClipped(poly[0], poly[i], poly[i + 1], triCol);
+  }
+}
+
+//==============================================================================
+void Renderer::AddTriangle(int i0, int i1, int i2, uint16_t colour) {
+  vcol_[i0] = colour;
+  vcol_[i1] = colour;
+  vcol_[i2] = colour;
+  AddTriangleSmooth(i0, i1, i2);
+}
+
+//==============================================================================
+void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
+                          const uint16_t colours[3]) {
   const float focal = FocalLength(cam_);
   const RenderSVert s0 = ProjectPoint(focal, a);
   const RenderSVert s1 = ProjectPoint(focal, b);
@@ -86,56 +147,26 @@ void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const Rend
     return;
   }
   CTri& t = clipped_[nc_++];
-  t.colour = colour;
+  for (int i = 0; i != 3; ++i) t.c[i] = colours[i];
   t.s[0] = s0;
   t.s[1] = s1;
   t.s[2] = s2;
 }
 
 //==============================================================================
-void Renderer::AddTriangle(int i0, int i1, int i2, uint16_t colour) {
-  const RenderVVert in[3] = {vv_[i0], vv_[i1], vv_[i2]};
-  const float nearZ = cam_.nearZ;
-  int inside = 0;
-  for (int i = 0; i != 3; ++i) inside += in[i].z >= nearZ ? 1 : 0;
-  if (inside == 0) return;
-
-  if (inside == 3) {
-    if (nt_ >= MAX_TRIS) {
-      dropped_++;
-      return;
-    }
-    STri& t = tris_[nt_++];
-    t.colour = colour;
-    t.v[0] = (uint16_t)i0;
-    t.v[1] = (uint16_t)i1;
-    t.v[2] = (uint16_t)i2;
-    return;
-  }
-
-  // Near-plane clip (Sutherland-Hodgman), then fan-triangulate.
-  RenderVVert poly[4];
-  int n = 0;
-  for (int i = 0; i != 3; ++i) {
-    const RenderVVert& a = in[i];
-    const RenderVVert& b = in[(i + 1) % 3];
-    const float da = a.z - nearZ;
-    const float db = b.z - nearZ;
-    if (da >= 0.0f) poly[n++] = a;
-    if ((da >= 0.0f) != (db >= 0.0f)) {
-      const float t = da / (da - db);
-      poly[n++] = LerpV(a, b, t);
-    }
-  }
-  for (int i = 1; i + 1 < n; ++i) AddClipped(poly[0], poly[i], poly[i + 1], colour);
-}
-
-//==============================================================================
-void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, const RenderSVert& c, uint16_t colour,
-                                 uint16_t* colourBuf, uint16_t* depthBuf, int bandY, int bandH) {
+void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, const RenderSVert& c,
+                                 const uint16_t colours[3], uint16_t* colourBuf,
+                                 uint16_t* depthBuf, int bandY, int bandH) {
   const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
   if (area == 0.0f) return;
   const float invArea = 1.0f / area;
+  // Colour channel weights, pre-multiplied by 1/area.
+  const float ar = ((colours[0] >> 11) & 0x1F) * invArea, ag = ((colours[0] >> 5) & 0x3F) * invArea,
+              ab = (colours[0] & 0x1F) * invArea;
+  const float br = ((colours[1] >> 11) & 0x1F) * invArea, bg = ((colours[1] >> 5) & 0x3F) * invArea,
+              bb = (colours[1] & 0x1F) * invArea;
+  const float cr = ((colours[2] >> 11) & 0x1F) * invArea, cg = ((colours[2] >> 5) & 0x3F) * invArea,
+              cb = (colours[2] & 0x1F) * invArea;
 
   const float minX = a.x < b.x ? (a.x < c.x ? a.x : c.x) : (b.x < c.x ? b.x : c.x);
   const float maxX = a.x > b.x ? (a.x > c.x ? a.x : c.x) : (b.x > c.x ? b.x : c.x);
@@ -173,7 +204,10 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
         const uint16_t d = (uint16_t)ClampToRange(invw * 16384.0f, 0.0f, 65535.0f);
         if (d > dep[x]) {
           dep[x] = d;
-          col[x] = colour;
+          const int rr = (int)(w0 * ar + w1 * br + w2 * cr);
+          const int gg = (int)(w0 * ag + w1 * bg + w2 * cg);
+          const int bb2 = (int)(w0 * ab + w1 * bb + w2 * cb);
+          col[x] = (uint16_t)((rr << 11) | (gg << 5) | bb2);
         }
       }
       w0 += e0dx;
@@ -328,12 +362,13 @@ void Renderer::Flush() {
 
     for (int i = 0; i != nt_; ++i) {
       const STri& t = tris_[i];
-      RasteriseTriangle(sv_[t.v[0]], sv_[t.v[1]], sv_[t.v[2]], t.colour, colourBuf, depthBuf, bandY,
+      const uint16_t colours[3] = {vcol_[t.v[0]], vcol_[t.v[1]], vcol_[t.v[2]]};
+      RasteriseTriangle(sv_[t.v[0]], sv_[t.v[1]], sv_[t.v[2]], colours, colourBuf, depthBuf, bandY,
                         BAND_HEIGHT);
     }
     for (int i = 0; i != nc_; ++i) {
       const CTri& t = clipped_[i];
-      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.colour, colourBuf, depthBuf, bandY, BAND_HEIGHT);
+      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colourBuf, depthBuf, bandY, BAND_HEIGHT);
     }
 
     DrawOverlays(colourBuf, bandY, BAND_HEIGHT);

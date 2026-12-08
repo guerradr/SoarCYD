@@ -43,7 +43,12 @@ class Renderer {
   void Begin(const Camera& camera, BandDisplay* display);
   // Adds a world-space vertex, returns its index in this frame's batch.
   int AddVertex(const Vec3& world);
+  // Flat-shaded triangle: the colour is applied to all three vertices.
   void AddTriangle(int i0, int i1, int i2, uint16_t colour);
+  // Gouraud triangle: uses the colours set with SetVertexColour.
+  void AddTriangleSmooth(int i0, int i1, int i2);
+  void SetVertexColour(int index, uint16_t colour);
+
   void Flush();  // rasterise all bands and push them
 
   void SetSky(uint16_t top, uint16_t horizon) { skyTop_ = top; skyHorizon_ = horizon; }
@@ -66,11 +71,10 @@ class Renderer {
  private:
   struct STri {
     uint16_t v[3];
-    uint16_t colour;
   };
   struct CTri {
     RenderSVert s[3];
-    uint16_t colour;
+    uint16_t c[3];
   };
   struct Overlay {
     enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_RING, OV_DOT } kind;
@@ -84,16 +88,17 @@ class Renderer {
   void DrawOverlays(uint16_t* colourBuf, int bandY, int bandH);
 
   void AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
-                  uint16_t colour);
+                  const uint16_t colours[3]);
   void RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, const RenderSVert& c,
-                         uint16_t colour, uint16_t* colourBuf, uint16_t* depthBuf, int bandY,
-                         int bandH);
+                         const uint16_t colours[3], uint16_t* colourBuf, uint16_t* depthBuf,
+                         int bandY, int bandH);
 
   Camera cam_;
   BandDisplay* display_ = nullptr;
   uint16_t skyTop_ = 0x02B5, skyHorizon_ = 0x867D;
   RenderVVert vv_[MAX_VERTS];
   RenderSVert sv_[MAX_VERTS];
+  uint16_t vcol_[MAX_VERTS];
   STri tris_[MAX_TRIS];
   CTri clipped_[MAX_CLIPPED];
   Overlay overlays_[MAX_OVERLAYS];

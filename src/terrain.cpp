@@ -104,28 +104,29 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
   const uint16_t rock = RGB565(122, 112, 96);
   const uint16_t dry = RGB565(140, 128, 82);
 
+  // Per-vertex colour: height and slope shading plus distance fog. The
+  // rasteriser interpolates these, so the slope shades smoothly.
+  for (int j = 0; j != side; ++j) {
+    for (int i = 0; i != side; ++i) {
+      const Vec3 n = cornerNormal(i, j);
+      const float h = hs[j * side + i];
+      const float slope = 1.0f - n.z;
+      uint16_t base = Mix565(grass, dry, ClampToRange(h / 55.0f, 0.0f, 1.0f));
+      base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
+      uint16_t colour = Shade(base, n);
+      const Vec3 wp(x0 + i * cell, y0 + j * cell, h);
+      const float dist = (wp - cam.pos).Length();
+      colour = Mix565(colour, fogColour, ClampToRange((dist - 30.0f) / 110.0f, 0.0f, 0.85f));
+      r.SetVertexColour(idx[j * side + i], colour);
+    }
+  }
+
   for (int j = 0; j + 1 < side; ++j) {
     for (int i = 0; i + 1 < side; ++i) {
       const int a = idx[j * side + i], b = idx[j * side + i + 1];
       const int c = idx[(j + 1) * side + i + 1], d = idx[(j + 1) * side + i];
-      const float h00 = hs[j * side + i], h10 = hs[j * side + i + 1];
-      const float h01 = hs[(j + 1) * side + i], h11 = hs[(j + 1) * side + i + 1];
-      const float hAvg = 0.25f * (h00 + h10 + h01 + h11);
-      // Smoothed normal: the average of the four corner normals.
-      const Vec3 n =
-          (cornerNormal(i, j) + cornerNormal(i + 1, j) + cornerNormal(i + 1, j + 1) +
-           cornerNormal(i, j + 1))
-              .Normalised();
-      const float slope = 1.0f - n.z;
-      uint16_t base = Mix565(grass, dry, ClampToRange(hAvg / 55.0f, 0.0f, 1.0f));
-      base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
-      uint16_t colour = Shade(base, n);
-      // Fog towards the horizon so the edge of the grid fades into the sky.
-      const Vec3 centre(x0 + (i + 0.5f) * cell, y0 + (j + 0.5f) * cell, hAvg);
-      const float dist = (centre - cam.pos).Length();
-      colour = Mix565(colour, fogColour, ClampToRange((dist - 60.0f) / 240.0f, 0.0f, 0.85f));
-      r.AddTriangle(a, b, c, colour);
-      r.AddTriangle(a, c, d, colour);
+      r.AddTriangleSmooth(a, b, c);
+      r.AddTriangleSmooth(a, c, d);
     }
   }
 }

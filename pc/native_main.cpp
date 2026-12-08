@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
   FrameDisplay display;
   renderer.Begin(camera, &display);
   renderer.SetSky(RGB565(38, 92, 176), RGB565(176, 206, 232));
-  terrain.Render(renderer, camera, glider.Body().pos, 44.0f, RGB565(176, 206, 232));
+  terrain.Render(renderer, camera, glider.Body().pos, 120.0f, RGB565(176, 206, 232));
   DrawGliderShadow(renderer, glider, terrain);
   DrawGlider(renderer, glider);
 

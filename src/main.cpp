@@ -278,9 +278,9 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d\n",
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
-                  ESP.getFreeHeap(), inputName, (unsigned)dsm.frames,
+                  ESP.getFreeHeap(), fps, inputName, (unsigned)dsm.frames,
                   (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
                   dsm.ch[3], renderer.NumTriangles(), renderer.ClippedTriangles(),
                   renderer.DroppedTriangles(), renderer.NumVertices());
