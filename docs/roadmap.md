@@ -319,3 +319,47 @@ stick radius; `cam_test` E2 pins all four directions. `S x y` / `X` on the
 serial console drive the same code path as a real finger, which is how the
 synthetic touch soak (menu taps, stick hold and drag) was run.
 
+## 8. v0.19.1 / v0.19.2: the panel regression and the bus rate
+
+- v0.19.1 (`b68f5ba`): the DMA + RAM byte-swap push was reverted. It verified
+  perfectly in dumps and garbled the panel (uniform blue left half, noise on the
+  right, unchanged by reset and power cycle) because a dump can only prove the
+  buffer, never the push. Back to the v0.18 path - one buffer, TFT_eSPI's own
+  byte swap, synchronous `pushImage` - which the owner then confirmed on the
+  panel. The fast rasteriser was kept: 90 ms a frame in v0.18 became 48 ms.
+- New `Y` serial command pushes eight colour bars and a left-edge marker through
+  the same `BandDisplay::PushBand` the game uses, so the push path can be
+  checked by eye and separated from anything upstream. `T` (fillScreen) cannot
+  catch this class of fault.
+- v0.19.2 (`af9a1a5`): display SPI 40 -> 80 MHz. The push was already at the
+  wire limit (150 KB a frame cannot cross 40 MHz in less than 31 ms), so the bus
+  rate was the only lever left: push 35.8 -> 20.6 ms, flush 47.8 -> 33.9 ms,
+  fps 16-17 -> 22-23, same code, heap unchanged.
+- Frame dumps now start with a `DE AD BE EF` marker and both dump tools scan
+  for it. One `[sim]` log line slipping in ahead of a dump used to shift the
+  whole image by half a word, which looks like colour corruption - the sun check
+  still passed while the wind vane had moved 33 px, which is how it was caught.
+
+## 9. What is next (in order)
+
+1. **Thermals and sink.** `World::WindAt` only has slope lift, so away from the
+   ridge every glider just descends. A few drifting thermal columns (position,
+   radius, strength, drift with the wind) would make the Ridge and Micro worth
+   flying and give the sky a purpose. Testable on the PC: climb rate inside vs
+   outside a thermal, and a 20 s glide that gains height in one.
+2. **A task and a score.** Time aloft and best time, saved in NVS next to the
+   settings, plus a small HUD line. Cheap, and it turns the sandbox into a game.
+3. **Audio vario** on `SPEAKER_PIN` (26), still unused: tone pitch follows
+   vertical speed, mute while on the ground, on/off in the menu. Only worth
+   shipping if the board actually has a speaker - a short test tone settles it.
+4. **Tuning pass with the TX**: per-plane launch speed and expo defaults, wind
+   default, turbulence. Needs a few real flights, not numbers.
+5. **Menu polish**: sound on/off, axis inversion, units, and a "best time" row.
+6. **Optional, and only behind the `Y` bar gate**: re-try overlapping the SPI
+   transfer with the next band's raster for ~10 fps. The previous attempt is
+   what broke the panel, so the bars must be clean on the panel *before* the
+   game uses any new push path.
+7. **EdgeTX Lua track** (AGENTS.md rule 13) is a separate deliverable and does
+   not block any of the above.
+
+
