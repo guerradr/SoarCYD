@@ -1,7 +1,9 @@
 #include "terrain.h"
 
 #include <math.h>
+#include <string.h>
 
+#include "data/terrain_data.h"
 #include "render/renderer.h"
 
 namespace {
@@ -35,6 +37,13 @@ void Terrain::LoadProcedural() {
       h_[j * N + i] = (int16_t)(h * 100.0f);
     }
   }
+}
+
+//==============================================================================
+void Terrain::LoadBaked() {
+  cellSize_ = kTerrainCellSize;
+  origin_ = Vec3(kTerrainOriginX, kTerrainOriginY, 0.0f);
+  memcpy(h_, kTerrainHeights, sizeof(h_));
 }
 
 //==============================================================================

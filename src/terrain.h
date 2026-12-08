@@ -12,6 +12,7 @@ class Terrain {
   static const int N = 128;  // heightmap samples per side (32 KB as int16)
 
   void LoadProcedural();   // a slope site for tests until real data is baked
+  void LoadBaked();        // the PicaSim Panorama heightmap in src/data/terrain_data.h
   float Height(float x, float y) const;
   float CellSize() const { return cellSize_; }
   const Vec3& Origin() const { return origin_; }

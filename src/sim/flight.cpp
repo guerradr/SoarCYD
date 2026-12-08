@@ -1,0 +1,389 @@
+#include "flight.h"
+
+#include <math.h>
+
+#include "../terrain.h"
+
+namespace {
+const float PI = 3.14159265358979323846f;
+const float HALF_PI = PI * 0.5f;
+const float TWO_PI = PI * 2.0f;
+const float KINEMATIC_VISCOSITY = 1.5e-5f;  // PicaSim's value in AerofoilDefinition.cpp
+
+inline float SmoothStep(float t) {
+  t = ClampToRange(t, 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+
+//------------------------------------------------------------------------------
+// Port of AerofoilDefinition::GetAspectRatioInSideslip
+float AspectRatioInSideslip(float aspectRatio, float chord, float beta) {
+  const float span = aspectRatio * chord;
+  const float area = span * chord;
+  const float effSpan = span * cosf(beta) + chord * sinf(beta);
+  return Square(effSpan) / area;
+}
+
+//------------------------------------------------------------------------------
+// Port of AerofoilDefinition::GetGraphData
+void GetGraphData(const GAerofoilDef& a, float& angleOfAttack, float& CL, float& flying,
+                  float& turbulentDrag, float effectiveAR) {
+  // a0 / (1 + a0 / (pi * AR * eff))
+  const float CLSlope = 0.1f * 180.0f / PI;
+  float CLScale = 1.0f / (1.0f + CLSlope / (PI * effectiveAR));
+  const float angleOfAttackScale = ClampToRange(CLScale, 0.3f, 1.0f);
+  CLScale = CLScale / angleOfAttackScale;
+
+  float effectiveAoA = angleOfAttack;
+  const float THREE_HALVES_PI = HALF_PI * 3.0f;
+  if (effectiveAoA < -HALF_PI)
+    effectiveAoA += TWO_PI;
+  else if (effectiveAoA > THREE_HALVES_PI)
+    effectiveAoA -= TWO_PI;
+
+  if (effectiveAoA < HALF_PI)
+    effectiveAoA *= angleOfAttackScale;
+  else
+    effectiveAoA = PI + (effectiveAoA - PI) * angleOfAttackScale;
+
+  effectiveAoA += 8.0f * PI;
+  const float deltaAngle = TWO_PI / GRAPH_N;
+  const int i = (int)(effectiveAoA / deltaAngle);
+  const float fi = (effectiveAoA - i * deltaAngle) / deltaAngle;
+  const int i0 = i % GRAPH_N;
+  const int i1 = (i0 + 1) % GRAPH_N;
+
+  CL = fi * a.graph[i1][0] + (1.0f - fi) * a.graph[i0][0];
+  flying = fi * a.graph[i1][1] + (1.0f - fi) * a.graph[i0][1];
+  turbulentDrag = fi * a.graph[i1][2] + (1.0f - fi) * a.graph[i0][2];
+  CL *= CLScale;
+
+  angleOfAttack = (i0 + fi) * deltaAngle;
+  if (angleOfAttack > PI) angleOfAttack -= TWO_PI;
+}
+
+//------------------------------------------------------------------------------
+// Port of AerofoilDefinition::GetFlightData
+void GetFlightData(const GAerofoilDef& a, const GPanelDef& p, const AerofoilControl& control,
+                   float effectiveAR, float speedSq, float& angleOfAttack, float& CL, float& CD,
+                   float& CM, float& flying) {
+  const float controlFrac =
+      p.controlHalfSpeed > 0.0f ? 1.0f / (1.0f + speedSq / Square(p.controlHalfSpeed)) : 1.0f;
+
+  angleOfAttack += control.extraAngle * controlFrac;
+  const float sinAngleOfAttack = sinf(angleOfAttack);
+  const float sinTwiceAngleOfAttack = sinf(2.0f * angleOfAttack);
+
+  float turbulentDrag = 0.0f;
+  GetGraphData(a, angleOfAttack, CL, flying, turbulentDrag, effectiveAR);
+  const float f = fabsf(flying);
+
+  // CL
+  float CLFortyFive = 1.1f;
+  CLFortyFive *= 1.0f / (1.0f + 1.0f / effectiveAR);
+  CL = f * CL + (1.0f - f) * CLFortyFive * sinTwiceAngleOfAttack;
+
+  const float effectiveness = 1.0f - 0.7f * (1.0f - f);
+  CL += control.extraCL * controlFrac * effectiveness;
+
+  // CD (Re-corrected, induced and stalled)
+  const float speed = sqrtf(speedSq);
+  const float re = speed * p.chord / KINEMATIC_VISCOSITY;
+  float reFrac = re / a.refRe;
+  reFrac = Maximum(reFrac, a.minReFrac);
+  const float reScale = powf(reFrac, a.CDPower);
+  const float CDScale = control.cdScale * reScale;
+
+  const float AR = effectiveAR > 1.0f ? effectiveAR : 1.0f / effectiveAR;
+  float CDStalled = 2.0f - 0.82f * (1.0f - expf(-17.0f / AR));
+  const float extraCDFromCamber = control.extraCamber / (HALF_PI);
+  CDStalled += angleOfAttack > 0.0f ? extraCDFromCamber : -extraCDFromCamber;
+  const float minStalledCD = 0.1f;
+  const float stalledCD = minStalledCD + (a.CDStalled - minStalledCD) * fabsf(sinAngleOfAttack);
+
+  const float CDInduced = f * CDScale * CL * CL / (PI * effectiveAR * p.spanEfficiency);
+  const float CDControl = f * CDScale * control.extraCD;
+  const float CDForm = (1.0f - turbulentDrag) * a.CDFlying * CDScale + turbulentDrag * stalledCD;
+  CD = CDForm + CDInduced + CDControl;
+
+  CM = a.CM0 + control.extraCM;
+  if (angleOfAttack < HALF_PI && angleOfAttack > -HALF_PI)
+    CM += a.CMPerDeg * RadiansToDegrees(angleOfAttack);
+  CM *= flying;
+}
+}  // namespace
+
+//==============================================================================
+Vec3 World::WindAt(const Vec3& pos) const {
+  Vec3 w = wind;
+  // Light turbulence: cheap pseudo-noise from position and wind strength.
+  if (turbulence > 0.0f) {
+    const float s = turbulence * 0.5f;
+    w.x += s * sinf(pos.x * 0.7f + pos.z * 0.31f) * cosf(pos.y * 0.53f);
+    w.y += s * sinf(pos.y * 0.61f - pos.z * 0.23f);
+    w.z += s * sinf(pos.x * 0.43f + pos.y * 0.37f);
+  }
+  return w;
+}
+
+//==============================================================================
+float World::AirDensity(const Vec3& pos) const {
+  // Port of Environment::GetAirDensity
+  const float h = pos.z;
+  const float p0 = 101.325e3f;
+  const float L = 0.0065f;
+  const float T0 = 288.15f;
+  const float g = 9.81f;
+  const float M = 0.0289644f;
+  const float R = 8.31447f;
+  const float T = T0 - L * h;
+  const float p = p0 * powf(1.0f - L * h / T0, g * M / (R * L));
+  return p * M / (R * T);
+}
+
+//==============================================================================
+float World::TerrainHeight(const Vec3& pos) const {
+  return terrain ? terrain->Height(pos.x, pos.y) : 0.0f;
+}
+
+//==============================================================================
+void RigidBody::Init(const float I[6], const float Iinv[6], float m) {
+  mass = m;
+  invMass = 1.0f / m;
+  inertia = Mat3(Vec3(I[0], I[3], I[4]), Vec3(I[3], I[1], I[5]), Vec3(I[4], I[5], I[2]));
+  invInertia = Mat3(Vec3(Iinv[0], Iinv[3], Iinv[4]), Vec3(Iinv[3], Iinv[1], Iinv[5]),
+                    Vec3(Iinv[4], Iinv[5], Iinv[2]));
+}
+
+//==============================================================================
+Transform RigidBody::TM() const { return Transform(rot, pos); }
+
+//==============================================================================
+Vec3 RigidBody::VelAtPoint(const Vec3& p) const { return vel + angVel.Cross(p - pos); }
+
+//==============================================================================
+void RigidBody::ApplyForceAt(const Vec3& f, const Vec3& p) {
+  force += f;
+  torque += (p - pos).Cross(f);
+}
+
+//==============================================================================
+void RigidBody::ApplyTorque(const Vec3& t) { torque += t; }
+
+//==============================================================================
+void RigidBody::Step(float dt) {
+  if (dt <= 0.0f) return;
+  vel += force * (invMass * dt);
+
+  // World inertia inverse: R * I^-1 * R^T (row-vector stored matrices).
+  const Mat3 invInertiaWorld = rot * invInertia * rot.Transposed();
+  const Mat3 inertiaWorld = rot * inertia * rot.Transposed();
+  const Vec3 gyro = angVel.Cross(inertiaWorld.RotateVec(angVel));
+  const Vec3 angAcc = invInertiaWorld.RotateVec(torque - gyro);
+  angVel += angAcc * dt;
+
+  // Orientation: body-frame increment, applied first (PicaSim's delta * rot).
+  const float w = angVel.Length();
+  if (w > 1e-6f) {
+    const float angle = w * dt;
+    const Vec3 localAxis = rot.Transposed().RotateVec(angVel / w);  // world -> body
+    rot = Mat3::AxisAngle(localAxis, angle) * rot;
+    // Re-orthonormalise against drift.
+    const Vec3 rx = rot.RowX().Normalised();
+    Vec3 rz = rx.Cross(rot.RowY()).Normalised();
+    const Vec3 ry = rz.Cross(rx).Normalised();
+    rot = Mat3(rx, ry, rz);
+  }
+
+  pos += vel * dt;
+  force = Vec3();
+  torque = Vec3();
+}
+
+//==============================================================================
+void Glider::Init(const GliderDef& def, const Vec3& pos, const Mat3& rot) {
+  def_ = &def;
+  body_.Init(def.inertia, def.invInertia, def.mass);
+  body_.pos = pos;
+  body_.rot = rot;
+  body_.vel = Vec3();
+  body_.angVel = Vec3();
+  body_.force = Vec3();
+  body_.torque = Vec3();
+  crashed_ = false;
+  for (int i = 0; i != def.numPanels; ++i) {
+    panels_[i] = PanelState();
+    panels_[i].tm = def.panels[i].offset * body_.TM();
+  }
+  for (int i = 0; i != 10; ++i) channels_[i] = 0.0f;
+}
+
+//==============================================================================
+void Glider::SetControls(const float channels[10]) {
+  for (int i = 0; i != 10; ++i) channels_[i] = ClampToRange(channels[i], -1.0f, 1.0f);
+}
+
+//==============================================================================
+void Glider::Relaunch(const Vec3& pos, const Mat3& rot, float speed) {
+  body_.pos = pos;
+  body_.rot = rot;
+  body_.vel = rot.RowX() * speed;  // local +X is forward
+  body_.angVel = Vec3();
+  body_.force = Vec3();
+  body_.torque = Vec3();
+  crashed_ = false;
+  for (int i = 0; i != def_->numPanels; ++i) {
+    panels_[i] = PanelState();
+    panels_[i].tm = def_->panels[i].offset * body_.TM();
+  }
+}
+
+//==============================================================================
+void Glider::Update(float dt, const World& world) {
+  if (def_ == nullptr) return;
+  if (!crashed_) {
+    // Per-wing controls and aerodynamic forces (Wing::UpdatePrePhysics).
+    for (int i = 0; i != def_->numPanels; ++i) ApplyPanelForces(dt, world, i);
+
+    // Gravity.
+    body_.ApplyForceAt(Vec3(0, 0, -9.81f * body_.mass), body_.pos);
+
+    body_.Step(dt);
+
+    // Ground contact: simple crash / rest model for the tiny build.
+    const float ground = world.TerrainHeight(body_.pos);
+    if (body_.pos.z < ground + 0.15f) {
+      if (body_.vel.Length() > 4.0f) {
+        crashed_ = true;
+        body_.vel = Vec3();
+        body_.angVel = Vec3();
+      } else {
+        body_.pos.z = ground + 0.15f;
+        body_.vel = Vec3();
+        body_.angVel = Vec3();
+      }
+    }
+  }
+
+  // Update the panel transforms for the next step (Wing::UpdatePostPhysics).
+  const Transform bodyTM = body_.TM();
+  for (int i = 0; i != def_->numPanels; ++i) {
+    PanelState& s = panels_[i];
+    const GPanelDef& p = def_->panels[i];
+    s.tm = p.offset * bodyTM;
+    s.vel = body_.VelAtPoint(s.tm.GetTrans() + s.tm.RowX() * (p.chord * 0.5f * s.prevFlying));
+  }
+}
+
+//==============================================================================
+void Glider::ApplyPanelForces(float dt, const World& world, int i) {
+  const GPanelDef& p = def_->panels[i];
+  const GAerofoilDef& a = def_->aerofoils[p.aerofoil];
+  PanelState& s = panels_[i];
+
+  // --- wing control mixing (Wing::UpdatePrePhysics)
+  float control = p.trimControl;
+  for (int c = 0; c != AERO_CHANNELS; ++c) {
+    const float ch = channels_[c];
+    float v = p.ctrlPer[c] * ch + p.ctrlAbs[c] * fabsf(ch);
+    if (v > 0.0f) {
+      v = (p.ctrlExp[c] == 1.0f ? v : powf(v, p.ctrlExp[c])) * (1.0f + p.ctrlDiff[c]);
+    } else {
+      v = -(p.ctrlExp[c] == 1.0f ? -v : powf(-v, p.ctrlExp[c])) * (1.0f - p.ctrlDiff[c]);
+    }
+    control += v;
+  }
+  const float maxDelta = p.controlRate * dt;
+  if (control > s.control)
+    s.control += Minimum(control - s.control, maxDelta);
+  else
+    s.control -= Minimum(s.control - control, maxDelta);
+  s.control = ClampToRange(s.control, -p.controlClamp, p.controlClamp);
+  s.flapAngle = s.control * p.degreesPerControl;
+
+  // --- aerofoil control extras
+  const float flapAngle = s.flapAngle + s.slopAngle;
+  AerofoilControl ac;
+  ac.extraCL = p.CLPerDegree * ClampToRange(flapAngle, -60.0f, 60.0f);
+  ac.extraCM = p.CMPerDegree * ClampToRange(flapAngle, -60.0f, 60.0f);
+  ac.extraCamber = DegreesToRadians(flapAngle) * (1.0f - Square(2.0f * p.flapFraction - 1.0f));
+  ac.extraCD = p.CDPerDegree * 45.0f * (1.0f - cosf(DegreesToRadians(flapAngle)));
+  ac.extraAngle = asinf(p.flapFraction * sinf(DegreesToRadians(flapAngle)));
+  ac.cdScale = def_->dragScale;
+
+  // --- ground effect (AerofoilDefinition::ApplyForces)
+  float effectiveAR = p.aspectRatio;
+  const Vec3 pos = s.tm.GetTrans();
+  if (p.groundEffectSpan > 0.0f) {
+    const float height = pos.z - world.TerrainHeight(pos);
+    float heightRatio = height / p.groundEffectSpan;
+    const float maxHeightRatio = 1.0f / 1.32f;
+    const float minHeightRatio = 1.0f / 30.0f;
+    if (heightRatio < maxHeightRatio) {
+      heightRatio = Maximum(heightRatio, minHeightRatio);
+      const float inducedDragFraction =
+          1.0f - (1.0f - 1.32f * heightRatio) / (1.05f + 7.4f * heightRatio);
+      effectiveAR /= inducedDragFraction;
+    }
+  }
+
+  // --- airflow in the panel frame
+  const Vec3 wind = world.WindAt(pos);
+  Vec3 airflow = s.tm.GetTranspose().RotateVec(wind - s.vel);
+  const Vec3 airflowDir = airflow.Normalised();
+  const float shadowAmount = Minimum(airflowDir.Dot(p.shadow), 1.0f);
+  if (shadowAmount > 0.0f) airflow *= 1.0f - shadowAmount;
+
+  float speedSq = Square(airflow.x) + Square(airflow.y) + Square(airflow.z);
+  const float minSpeed = 0.000001f;
+  if (speedSq < Square(minSpeed)) {
+    speedSq = Square(minSpeed);
+    airflow.x = -minSpeed;
+  }
+
+  float freeAirAR = p.aspectRatio;
+  {
+    const float beta = atan2f(fabsf(airflow.y), fabsf(airflow.x));
+    effectiveAR = AspectRatioInSideslip(effectiveAR, p.chord, beta);
+    freeAirAR = AspectRatioInSideslip(freeAirAR, p.chord, beta);
+  }
+
+  float tangential = sqrtf(Square(airflow.x) + Square(airflow.y));
+  tangential = airflow.x > 0.0f ? tangential : -tangential;
+  float angleOfAttack = atan2f(airflow.z, -tangential);
+
+  float CL, CD, CM, flying;
+  GetFlightData(a, p, ac, effectiveAR, speedSq, angleOfAttack, CL, CD, CM, flying);
+  s.lastAoA = angleOfAttack;
+  s.prevFlying = flying;
+
+  // --- force application point
+  Vec3 forceApplicationPoint = pos;
+  if (flying > 0.0f)
+    forceApplicationPoint += s.tm.RowX() * flying * a.liftPosFwd * p.chord * 0.5f;
+  else
+    forceApplicationPoint -= s.tm.RowX() * flying * a.liftPosRev * p.chord * 0.5f;
+
+  const float airDensity = world.AirDensity(pos);
+  const float dynamicPressure = 0.5f * airDensity * speedSq;
+  const float liftForce = p.area * dynamicPressure * CL;
+  const float dragForce = p.area * dynamicPressure * CD;
+  const float pitchingMoment = -CM * p.area * dynamicPressure * p.chord;
+
+  const Vec3 dragDir = s.tm.RotateVec(airflow.Normalised());
+  const Vec3 rightDir = s.tm.RowZ().Cross(dragDir).Normalised();
+  Vec3 liftDir = dragDir.Cross(rightDir).Normalised();
+  if (airflow.x > 0.0f) liftDir = -liftDir;
+  const Vec3 pitchingDir = dragDir.Cross(liftDir);
+
+  const Vec3 force = liftDir * liftForce + dragDir * dragForce;
+  const Vec3 moment = pitchingDir * pitchingMoment;
+
+  body_.ApplyForceAt(force, forceApplicationPoint);
+  body_.ApplyTorque(moment);
+
+  // Downwash for the next wing's wash interaction (kept for later use).
+  const float downwashAngle = (2.0f / PI) * CL / freeAirAR;
+  s.lastWash = liftDir * (downwashAngle * airflow.x);
+  s.lastForce = force;
+}

@@ -1,11 +1,14 @@
 // Small float math library for the CYD port.
-// Layout matches PicaSim's Marmalade-era types: a Transform has three rows
-// (RowX forward, RowY left, RowZ up) and a translation.
+// Conventions match PicaSim (Framework/Helpers.h): matrices are stored as
+// PicaSim stores them and RotateVec(v) computes the row-vector product v*M, so
+// code ported from PicaSim keeps its meaning. Transform A*B applies A first.
 #ifndef PICASIM_MATH3D_H
 #define PICASIM_MATH3D_H
 
 #include <math.h>
 #include <stdint.h>
+
+struct Mat3;
 
 struct Vec3 {
   float x, y, z;
@@ -29,34 +32,35 @@ struct Vec3 {
 inline Vec3 operator*(float s, const Vec3& v) { return v * s; }
 
 //==============================================================================
+// Stored like PicaSim's Transform::m: row-vector convention (v * M).
 struct Mat3 {
-  Vec3 r0, r1, r2;  // rows: RowX, RowY, RowZ
+  Vec3 r0, r1, r2;
   Mat3() : r0(1, 0, 0), r1(0, 1, 0), r2(0, 0, 1) {}
   Mat3(const Vec3& x, const Vec3& y, const Vec3& z) : r0(x), r1(y), r2(z) {}
   const Vec3& RowX() const { return r0; }
   const Vec3& RowY() const { return r1; }
   const Vec3& RowZ() const { return r2; }
-  Vec3 RotateVec(const Vec3& v) const { return Vec3(r0.Dot(v), r1.Dot(v), r2.Dot(v)); }
-  // Inverse rotation (transpose).
-  Vec3 RotateVecInv(const Vec3& v) const { return r0 * v.x + r1 * v.y + r2 * v.z; }
+  // v * M (row-vector product, as PicaSim's Transform::RotateVec)
+  Vec3 RotateVec(const Vec3& v) const {
+    return Vec3(r0.x * v.x + r1.x * v.y + r2.x * v.z,
+                r0.y * v.x + r1.y * v.y + r2.y * v.z,
+                r0.z * v.x + r1.z * v.y + r2.z * v.z);
+  }
   Mat3 Transposed() const {
     return Mat3(Vec3(r0.x, r1.x, r2.x), Vec3(r0.y, r1.y, r2.y), Vec3(r0.z, r1.z, r2.z));
   }
-  Mat3 operator*(const Mat3& m) const {
-    return Mat3(RotateVec(m.r0), RotateVec(m.r1), RotateVec(m.r2));
-  }
-  // Axis-angle rotation, right-handed, angle in radians.
+  // Same stored result as PicaSim's Transform::operator* (row i = row i of this times o).
+  Mat3 operator*(const Mat3& o) const { return Mat3(o.RotateVec(r0), o.RotateVec(r1), o.RotateVec(r2)); }
+  // PicaSim's SetAxisAngle: transposed Rodrigues formula.
   static Mat3 AxisAngle(const Vec3& axis, float angle) {
     const Vec3 a = axis.Normalised();
-    const float c = cosf(angle), s = sinf(angle), t = 1.0f - c;
+    const float c = cosf(angle), s = sinf(angle), omc = 1.0f - c;
     const float x = a.x, y = a.y, z = a.z;
-    return Mat3(Vec3(t * x * x + c, t * x * y - s * z, t * x * z + s * y),
-                Vec3(t * x * y + s * z, t * y * y + c, t * y * z - s * x),
-                Vec3(t * x * z - s * y, t * y * z + s * x, t * z * z + c));
+    return Mat3(Vec3(c + x * x * omc, x * y * omc + z * s, x * z * omc - y * s),
+                Vec3(y * x * omc - z * s, c + y * y * omc, y * z * omc + x * s),
+                Vec3(z * x * omc + y * s, z * y * omc - x * s, c + z * z * omc));
   }
-  static Mat3 EulerXYZ(float rx, float ry, float rz) {
-    return AxisAngle(Vec3(1, 0, 0), rx) * AxisAngle(Vec3(0, 1, 0), ry) * AxisAngle(Vec3(0, 0, 1), rz);
-  }
+  static Mat3 Identity() { return Mat3(); }
 };
 
 //==============================================================================
@@ -70,28 +74,13 @@ struct Transform {
   const Vec3& RowZ() const { return m.r2; }
   const Vec3& GetTrans() const { return t; }
   void SetTrans(const Vec3& p) { t = p; }
-  Transform GetTranspose() const { return Transform(m.Transposed(), m.RotateVecInv(-t)); }
+  // PicaSim's GetTranspose only transposes the rotation, keeping t.
+  Transform GetTranspose() const { return Transform(m.Transposed(), t); }
   Vec3 RotateVec(const Vec3& v) const { return m.RotateVec(v); }
+  // v * M + t
   Vec3 TransformPoint(const Vec3& v) const { return m.RotateVec(v) + t; }
-  Transform operator*(const Transform& o) const {
-    return Transform(m * o.m, m.RotateVec(o.t) + t);
-  }
-};
-
-//==============================================================================
-struct Quat {
-  float w, x, y, z;
-  Quat() : w(1), x(0), y(0), z(0) {}
-  Quat(float w_, float x_, float y_, float z_) : w(w_), x(x_), y(y_), z(z_) {}
-  static Quat AxisAngle(const Vec3& axis, float angle) {
-    const Vec3 a = axis.Normalised();
-    const float s = sinf(0.5f * angle);
-    return Quat(cosf(0.5f * angle), a.x * s, a.y * s, a.z * s);
-  }
-  Vec3 Rotate(const Vec3& v) const {
-    const Vec3 u(x, y, z);
-    return u * (2.0f * u.Dot(v)) + v * (w * w - u.Dot(u)) + u.Cross(v) * (2.0f * w);
-  }
+  // Applies this first, then o (PicaSim semantics).
+  Transform operator*(const Transform& o) const { return Transform(m * o.m, o.TransformPoint(t)); }
 };
 
 //==============================================================================
