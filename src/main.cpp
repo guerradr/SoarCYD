@@ -7,7 +7,6 @@
 
 #include "config.h"
 #include "data/glider_data.h"
-#include "data/terrain_data.h"
 #include "host/dsm.h"
 #include "host/sbus.h"
 #include "math3d.h"
@@ -42,10 +41,12 @@ static const float PHYS_DT = 1.0f / 200.0f;
 
 //------------------------------------------------------------------------------
 static void launch() {
-  const Vec3 p(kLaunchX, kLaunchY, kLaunchZ + 25.0f);
+  Vec3 site, uphill;
+  terrain.LaunchSite(&site, &uphill);
+  const Vec3 p(site.x, site.y, site.z + 25.0f);
   // Fly along the slope contour: the wind blows uphill, so this keeps the
   // glider in the lift band with the slope beside it.
-  const Vec3 contour(-kLaunchGradY, kLaunchGradX, 0);
+  const Vec3 contour(-uphill.y, uphill.x, 0);
   const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
   glider.Relaunch(p, rot, kWeasel.launchSpeed);
   camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
@@ -57,9 +58,9 @@ static void init_world() {
   world.terrain = &terrain;
   world.turbulence = 0.3f;
   // Blow the wind uphill at the launch point so the slope gives lift.
-  Vec3 uphill(kLaunchGradX, kLaunchGradY, 0);
-  if (uphill.LengthSquared() < 1e-6f) uphill = Vec3(1, 0, 0);
-  world.wind = uphill.Normalised() * 6.0f;
+  Vec3 site, uphill;
+  terrain.LaunchSite(&site, &uphill);
+  world.wind = uphill * 6.0f;
   Serial.printf("[wind] %.2f %.2f 0\n", world.wind.x, world.wind.y);
 }
 
@@ -206,14 +207,15 @@ void setup() {
   DsmBegin(PPM_RX_PIN);
 
   display = CreateTftBandDisplay(tft);
-  terrain.LoadBaked();
   init_world();
 
   camera.fovY = 0.9f;
   camera.nearZ = 0.3f;
   camera.farZ = 500.0f;
 
-  glider.Init(kWeasel, Vec3(kLaunchX, kLaunchY, kLaunchZ + 30.0f), Mat3());
+  Vec3 site, uphill;
+  terrain.LaunchSite(&site, &uphill);
+  glider.Init(kWeasel, Vec3(site.x, site.y, site.z + 30.0f), Mat3());
   launch();
 
   Serial.printf("[sim] %s, mass %.3f kg, %d panels, heap %u\n", kWeasel.name, kWeasel.mass,
@@ -273,7 +275,8 @@ void loop() {
   renderer.SetSky(SKY_TOP, SKY_HORIZON);
   renderer.SetGroundBackdrop(GROUND_HAZE);
   renderer.SetWireframe(wireDebug);
-  terrain.Render(renderer, camera, glider.Body().pos, 180.0f, GROUND_HAZE, checkerDebug);
+  terrain.Render(renderer, camera, GROUND_HAZE, checkerDebug);
+  renderer.Dot(268, 30, 7, RGB565(255, 226, 120));  // sun
   DrawGliderShadow(renderer, glider, terrain);
   DrawGlider(renderer, glider);
   queue_hud(renderer, fps, vario);

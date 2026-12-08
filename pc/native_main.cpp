@@ -6,7 +6,6 @@
 
 #include "../src/config.h"
 #include "../src/data/glider_data.h"
-#include "../src/data/terrain_data.h"
 #include "../src/math3d.h"
 #include "../src/render/glider_view.h"
 #include "../src/render/renderer.h"
@@ -25,19 +24,16 @@ int main(int argc, char** argv) {
   const char* out = argc > 1 ? argv[1] : "frame.ppm";
 
   Terrain terrain;
-  terrain.LoadBaked();
 
   World world;
   world.terrain = &terrain;
   world.turbulence = 0.3f;
-  {
-    Vec3 uphill(kLaunchGradX, kLaunchGradY, 0);
-    if (uphill.LengthSquared() < 1e-6f) uphill = Vec3(1, 0, 0);
-    world.wind = uphill.Normalised() * 6.0f;
-  }
+  Vec3 site, uphill;
+  terrain.LaunchSite(&site, &uphill);
+  world.wind = uphill * 6.0f;
 
-  const Vec3 start(kLaunchX, kLaunchY, kLaunchZ + 40.0f);
-  const Vec3 contour(-kLaunchGradY, kLaunchGradX, 0);
+  const Vec3 start(site.x, site.y, site.z + 40.0f);
+  const Vec3 contour(-uphill.y, uphill.x, 0);
   const Mat3 launchRot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
   Glider glider;
   glider.Init(kWeasel, start, launchRot);
@@ -61,7 +57,7 @@ int main(int argc, char** argv) {
   renderer.Begin(camera, &display);
   renderer.SetSky(RGB565(38, 92, 176), RGB565(176, 206, 232));
   renderer.SetGroundBackdrop(RGB565(125, 140, 125));
-  terrain.Render(renderer, camera, glider.Body().pos, 180.0f, RGB565(125, 140, 125));
+  terrain.Render(renderer, camera, RGB565(125, 140, 125));
   DrawGliderShadow(renderer, glider, terrain);
   DrawGlider(renderer, glider);
 

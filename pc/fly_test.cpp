@@ -4,7 +4,6 @@
 #include <stdio.h>
 
 #include "../src/data/glider_data.h"
-#include "../src/data/terrain_data.h"
 #include "../src/sim/flight.h"
 #include "../src/terrain.h"
 
@@ -12,18 +11,18 @@ static bool is_finite(const Vec3& v) { return isfinite(v.x) && isfinite(v.y) && 
 
 int main() {
   Terrain terrain;
-  terrain.LoadBaked();
-  printf("terrain at launch: %.1f m (launch z %.1f)\n", terrain.Height(kLaunchX, kLaunchY),
-         kLaunchZ);
+  Vec3 site, uphill;
+  terrain.LaunchSite(&site, &uphill);
+  printf("terrain at launch: %.1f m (launch z %.1f)\n", terrain.Height(site.x, site.y), site.z);
 
   World world;
   world.terrain = &terrain;
   world.wind = Vec3(0, 0, 0);
 
   Glider glider;
-  const Vec3 launch(kLaunchX, kLaunchY, kLaunchZ + 100.0f);
+  const Vec3 launch(site.x, site.y, site.z + 100.0f);
   glider.Init(kWeasel, launch, Mat3());
-  const Vec3 contour(-kLaunchGradY, kLaunchGradX, 0);
+  const Vec3 contour(-uphill.y, uphill.x, 0);
   const Mat3 launchRot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
 
   // Trim: controls centred.
@@ -35,6 +34,17 @@ int main() {
   float t = 0;
   float minZ = 1e9f, maxSpeed = 0, minSpeed = 1e9f;
   bool ok = true;
+  // Ridge lift: wind blowing uphill over the slope must make the air rise.
+  {
+    World windy = world;
+    windy.wind = uphill * 6.0f;
+    const Vec3 air = windy.WindAt(Vec3(site.x, site.y, site.z + 10.0f));
+    printf("ridge lift at launch: %.1f m/s up\n", air.z);
+    if (air.z < 1.0f) {
+      printf("FAIL: no ridge lift over the hill\n");
+      ok = false;
+    }
+  }
   int flewSteps = 0;
   for (int step = 0; step != 200 * 20; ++step) {
     glider.Update(dt, world);
