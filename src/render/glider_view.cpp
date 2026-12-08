@@ -1,5 +1,7 @@
 #include "glider_view.h"
 
+#include "../terrain.h"
+
 namespace {
 // A slab with the given half extents, 8 shared vertices and 6 quads.
 void AddSlab(Renderer& r, const Transform& tm, const Vec3& half, uint16_t colour) {
@@ -38,4 +40,18 @@ void DrawGlider(Renderer& r, const Glider& g) {
     const Transform tm = f.tm * g.Body().TM();
     AddSlab(r, tm, f.extents * 0.5f, RGB565(150, 150, 155));
   }
+}
+
+// A dark patch on the ground under the glider.
+void DrawGliderShadow(Renderer& r, const Glider& g, const Terrain& terrain) {
+  const Vec3 p = g.Body().pos;
+  const float h = terrain.Height(p.x, p.y) + 0.25f;
+  const float s = 1.2f;
+  const uint16_t c = RGB565(24, 40, 22);
+  const int i0 = r.AddVertex(Vec3(p.x - s, p.y - s, h));
+  const int i1 = r.AddVertex(Vec3(p.x + s, p.y - s, h));
+  const int i2 = r.AddVertex(Vec3(p.x + s, p.y + s, h));
+  const int i3 = r.AddVertex(Vec3(p.x - s, p.y + s, h));
+  r.AddTriangle(i0, i1, i2, c);
+  r.AddTriangle(i0, i2, i3, c);
 }

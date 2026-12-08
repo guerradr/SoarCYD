@@ -48,6 +48,9 @@ class Renderer {
 
   void SetSky(uint16_t top, uint16_t horizon) { skyTop_ = top; skyHorizon_ = horizon; }
   int NumTriangles() const { return nt_ + nc_; }
+  int NumVertices() const { return nv_; }
+  int DroppedTriangles() const { return dropped_; }
+  int ClippedTriangles() const { return nc_; }
 
   // Overlays drawn on top of the 3D image inside the bands (no flicker).
   void Text(int x, int y, const char* text, uint16_t colour, uint8_t scale = 2);
@@ -56,8 +59,8 @@ class Renderer {
   void Dot(int cx, int cy, int radius, uint16_t colour);
 
   static const int MAX_VERTS = 800;
-  static const int MAX_TRIS = 1800;
-  static const int MAX_CLIPPED = 64;
+  static const int MAX_TRIS = 1400;
+  static const int MAX_CLIPPED = 128;
   static const int MAX_OVERLAYS = 16;
 
  private:
@@ -95,6 +98,7 @@ class Renderer {
   CTri clipped_[MAX_CLIPPED];
   Overlay overlays_[MAX_OVERLAYS];
   int nv_ = 0, nt_ = 0, nc_ = 0, no_ = 0;
+  int dropped_ = 0;
 };
 
 #endif

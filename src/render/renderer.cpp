@@ -50,11 +50,15 @@ void Renderer::Begin(const Camera& camera, BandDisplay* display) {
   cam_ = camera;
   display_ = display;
   nv_ = nt_ = nc_ = no_ = 0;
+  dropped_ = 0;
 }
 
 //==============================================================================
 int Renderer::AddVertex(const Vec3& world) {
-  if (nv_ >= MAX_VERTS) return MAX_VERTS - 1;
+  if (nv_ >= MAX_VERTS) {
+    dropped_++;
+    return MAX_VERTS - 1;
+  }
   const Vec3 d = world - cam_.pos;
   RenderVVert& v = vv_[nv_];
   v.x = cam_.view.r0.Dot(d);
@@ -66,13 +70,26 @@ int Renderer::AddVertex(const Vec3& world) {
 
 //==============================================================================
 void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c, uint16_t colour) {
-  if (nc_ >= MAX_CLIPPED) return;
   const float focal = FocalLength(cam_);
+  const RenderSVert s0 = ProjectPoint(focal, a);
+  const RenderSVert s1 = ProjectPoint(focal, b);
+  const RenderSVert s2 = ProjectPoint(focal, c);
+  // Near-plane clipping produces many triangles that are entirely off screen;
+  // reject them before they fill the buffer.
+  const float minX = Minimum(s0.x, Minimum(s1.x, s2.x));
+  const float maxX = Maximum(s0.x, Maximum(s1.x, s2.x));
+  const float minY = Minimum(s0.y, Minimum(s1.y, s2.y));
+  const float maxY = Maximum(s0.y, Maximum(s1.y, s2.y));
+  if (maxX < 0.0f || minX > SCR_W - 1 || maxY < 0.0f || minY > SCR_H - 1) return;
+  if (nc_ >= MAX_CLIPPED) {
+    dropped_++;
+    return;
+  }
   CTri& t = clipped_[nc_++];
   t.colour = colour;
-  t.s[0] = ProjectPoint(focal, a);
-  t.s[1] = ProjectPoint(focal, b);
-  t.s[2] = ProjectPoint(focal, c);
+  t.s[0] = s0;
+  t.s[1] = s1;
+  t.s[2] = s2;
 }
 
 //==============================================================================
@@ -84,7 +101,10 @@ void Renderer::AddTriangle(int i0, int i1, int i2, uint16_t colour) {
   if (inside == 0) return;
 
   if (inside == 3) {
-    if (nt_ >= MAX_TRIS) return;
+    if (nt_ >= MAX_TRIS) {
+      dropped_++;
+      return;
+    }
     STri& t = tris_[nt_++];
     t.colour = colour;
     t.v[0] = (uint16_t)i0;

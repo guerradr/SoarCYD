@@ -8,13 +8,14 @@ from PIL import Image
 
 port = sys.argv[1] if len(sys.argv) > 1 else "COM5"
 out = sys.argv[2] if len(sys.argv) > 2 else "pc/device_frame.png"
+delay = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
 W, H = 320, 240
 size = W * H * 2
 
 ser = serial.Serial(port, 115200, timeout=30)
 ser.dtr = False
 ser.rts = False
-time.sleep(1.5)  # let the board boot if opening the port reset it
+time.sleep(1.5 + delay)  # let the board boot (and fly) if opening the port reset it
 ser.reset_input_buffer()
 ser.write(b"D")
 

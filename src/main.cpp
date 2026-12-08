@@ -245,6 +245,7 @@ void loop() {
   renderer.Begin(camera, display);
   renderer.SetSky(SKY_TOP, SKY_HORIZON);
   terrain.Render(renderer, camera, glider.Body().pos, 120.0f, SKY_HORIZON);
+  DrawGliderShadow(renderer, glider, terrain);
   DrawGlider(renderer, glider);
   queue_hud(renderer, fps, vario);
 
@@ -271,11 +272,12 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u | %s frames %u resync %u hi %d ch %u %u %u %u\n",
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
                   ESP.getFreeHeap(), inputName, (unsigned)dsm.frames,
                   (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
-                  dsm.ch[3]);
+                  dsm.ch[3], renderer.NumTriangles(), renderer.ClippedTriangles(),
+                  renderer.DroppedTriangles(), renderer.NumVertices());
   }
 #endif
 }

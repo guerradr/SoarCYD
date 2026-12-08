@@ -5,6 +5,10 @@
 #include "../sim/flight.h"
 #include "renderer.h"
 
+class Terrain;
+
 void DrawGlider(Renderer& r, const Glider& g);
+// A dark patch on the ground under the glider: a distance cue.
+void DrawGliderShadow(Renderer& r, const Glider& g, const Terrain& terrain);
 
 #endif

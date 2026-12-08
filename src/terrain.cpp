@@ -110,6 +110,8 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
       const float slope = 1.0f - n.z;
       uint16_t base = Mix565(grass, dry, ClampToRange(hAvg / 55.0f, 0.0f, 1.0f));
       base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
+      // Checker the quads: a strong depth cue on an otherwise flat-shaded slope.
+      if ((i ^ j) & 1) base = ScaleColour(base, 0.78f);
       uint16_t colour = Shade(base, n);
       // Fog towards the horizon so the edge of the grid fades into the sky.
       const Vec3 centre(x0 + (i + 0.5f) * cell, y0 + (j + 0.5f) * cell, hAvg);
