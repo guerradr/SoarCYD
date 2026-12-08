@@ -20,8 +20,22 @@ time.sleep(1.5)
 ser.reset_input_buffer()
 
 frames = []
+MAGIC = b"\xde\xad\xbe\xef"
 for k in range(count):
     ser.write(b"D")
+    # Skip to the frame marker: log lines share the port and would otherwise
+    # shift the image by half a word.
+    head = bytearray()
+    while not head.endswith(MAGIC):
+        b = ser.read(1)
+        if not b:
+            break
+        head += b
+        if len(head) > 64:
+            head = head[-4:]
+    if not head.endswith(MAGIC):
+        print("frame %d: no marker" % k)
+        break
     data = bytearray()
     while len(data) < size:
         chunk = ser.read(size - len(data))

@@ -28,6 +28,21 @@ if pre:
     ser.reset_input_buffer()
 ser.write(b"D")
 
+# The firmware prefixes the pixel stream with a 4-byte marker, so a log line
+# arriving just before the dump cannot shift the image by half a word.
+MAGIC = b"\xde\xad\xbe\xef"
+head = bytearray()
+while not head.endswith(MAGIC):
+    b = ser.read(1)
+    if not b:
+        break
+    head += b
+    if len(head) > 64:
+        head = head[-4:]
+if not head.endswith(MAGIC):
+    print("no frame marker from the device")
+    sys.exit(1)
+
 data = bytearray()
 while len(data) < size:
     chunk = ser.read(size - len(data))

@@ -9,6 +9,11 @@ namespace {
 bool requested = false;
 bool capturing = false;
 int bandsLeft = 0;
+// Frame dumps start with a marker: the firmware also logs over the same port,
+// and a log line arriving just before a dump would shift every pixel by half a
+// word (which looks like catastrophic colour corruption). The tools scan for
+// this marker instead of trusting the byte position.
+const uint8_t kDumpMagic[4] = {0xDE, 0xAD, 0xBE, 0xEF};
 }  // namespace
 
 void RequestFrameDump() { requested = true; }
@@ -23,6 +28,7 @@ class TftBandDisplay : public BandDisplay {
       requested = false;
       capturing = true;
       bandsLeft = 240 / h;
+      Serial.write(kDumpMagic, sizeof(kDumpMagic));
     }
     if (capturing) {
       Serial.write((const uint8_t*)pixels, 320 * h * 2);
