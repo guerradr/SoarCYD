@@ -11,11 +11,13 @@ const float kTurbulenceLevels[3] = {0.0f, 0.3f, 0.7f};
 const float kExpoLevels[3] = {0.0f, 0.35f, 0.6f};
 const char* const kTurbulenceNames[3] = {"Off", "Low", "High"};
 const char* const kExpoNames[3] = {"0 %", "35 %", "60 %"};
+const char* const kViewNames[2] = {"Chase", "Pilot"};
 
 namespace {
-const int kRowCount = 7;
+const int kRowCount = 8;
 const int kPanelX = 46, kPanelY = 12, kPanelW = 228, kPanelH = 216;
-const int kRowX = 52, kRowY = 36, kRowW = 216, kRowH = 23, kRowStep = 26;
+const int kRowX = 52, kRowY = MenuLayout::kRowY, kRowW = 216, kRowH = 21;
+const int kRowStep = MenuLayout::kRowStep;
 const int kTextScale = 2;  // char cell 12x14
 const int kLabelX = 58, kValueRight = 262;
 
@@ -76,27 +78,31 @@ int Menu::Touch(int x, int y, Settings* s, bool* consumed) {
       action = kMenuPlane;
       break;
     case 1:
+      s->view = (s->view + 1) % 2;
+      action = kMenuView;
+      break;
+    case 2:
       s->scenery = (s->scenery + 1) % Terrain::kStyleCount;
       action = kMenuScenery;
       break;
-    case 2:
+    case 3:
       s->wind = (s->wind + 1) % 5;
       action = kMenuWind;
       break;
-    case 3:
+    case 4:
       s->turbulence = (s->turbulence + 1) % 3;
       action = kMenuTurbulence;
       break;
-    case 4:
+    case 5:
       s->expo = (s->expo + 1) % 3;
       action = kMenuExpo;
       break;
-    case 5:
+    case 6:
       *s = Settings();
       action = kMenuReset | kMenuPlane | kMenuScenery | kMenuWind | kMenuTurbulence |
-               kMenuExpo;
+               kMenuExpo | kMenuView;
       break;
-    case 6:
+    case 7:
       open_ = false;
       break;
   }
@@ -118,28 +124,30 @@ void Menu::Draw(Renderer& r, const Settings& s) const {
 
   r.Text(kLabelX, kPanelY + 5, "SETTINGS", kTitleCol, kTextScale);
 
-  static const char* const kLabels[kRowCount] = {"PLANE", "SCENERY", "WIND",
-                                                 "TURBULENCE", "EXPO", "RESET",
-                                                 "RESUME"};
+  static const char* const kLabels[kRowCount] = {"PLANE", "VIEW", "SCENERY", "WIND",
+                                                 "TURBULENCE", "EXPO", "RESET", "RESUME"};
   for (int i = 0; i != kRowCount; ++i)
-    r.Text(kLabelX, kRowY + i * kRowStep + 4, kLabels[i], kLabelCol, kTextScale);
+    r.Text(kLabelX, kRowY + i * kRowStep + 3, kLabels[i], kLabelCol, kTextScale);
 
   char buf[32];
   ValueText(buf, sizeof buf, '<', PlaneInfo(s.plane).name);
-  RightText(r, kRowY + 0 * kRowStep + 4, buf, kValueCol);
+  RightText(r, kRowY + 0 * kRowStep + 3, buf, kValueCol);
+
+  ValueText(buf, sizeof buf, '<', kViewNames[ClampToRange(s.view, 0, 1)]);
+  RightText(r, kRowY + 1 * kRowStep + 3, buf, kValueCol);
 
   ValueText(buf, sizeof buf, '<', Terrain::StyleAt(s.scenery).name);
-  RightText(r, kRowY + 1 * kRowStep + 4, buf, kValueCol);
+  RightText(r, kRowY + 2 * kRowStep + 3, buf, kValueCol);
 
   snprintf(buf, sizeof buf, "%.0f m/s", kWindSpeeds[s.wind]);
-  RightText(r, kRowY + 2 * kRowStep + 4, buf, kValueCol);
+  RightText(r, kRowY + 3 * kRowStep + 3, buf, kValueCol);
 
   ValueText(buf, sizeof buf, '<', kTurbulenceNames[s.turbulence]);
-  RightText(r, kRowY + 3 * kRowStep + 4, buf, kValueCol);
+  RightText(r, kRowY + 4 * kRowStep + 3, buf, kValueCol);
 
   ValueText(buf, sizeof buf, '<', kExpoNames[s.expo]);
-  RightText(r, kRowY + 4 * kRowStep + 4, buf, kValueCol);
+  RightText(r, kRowY + 5 * kRowStep + 3, buf, kValueCol);
 
-  RightText(r, kRowY + 5 * kRowStep + 4, "defaults", kHintCol);
-  RightText(r, kRowY + 6 * kRowStep + 4, "flying", kHintCol);
+  RightText(r, kRowY + 6 * kRowStep + 3, "defaults", kHintCol);
+  RightText(r, kRowY + 7 * kRowStep + 3, "flying", kHintCol);
 }

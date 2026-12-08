@@ -21,6 +21,8 @@ foreach ($f in $frames) {
     if ($LASTEXITCODE -ne 0) { $fail++ }
     python tools/vane_verify.py $f.file
     if ($LASTEXITCODE -ne 0) { $fail++ }
+    python tools/pip_verify.py $f.file
+    if ($LASTEXITCODE -ne 0) { $fail++ }
 }
 
 if ($fail -ne 0) { Write-Host "FAIL: $fail device check(s)"; exit 1 }

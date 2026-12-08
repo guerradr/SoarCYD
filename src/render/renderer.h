@@ -51,6 +51,12 @@ class Renderer {
   }
 
   void Begin(const Camera& camera, BandDisplay* display);
+  // Same, but renders into a caller's buffer of w*h RGB565 words instead of
+  // pushing bands to a display (used for the attitude picture-in-picture). The
+  // whole target is rasterised as one band; w*h must not exceed SCR_W *
+  // BAND_HEIGHT, which is the size of the shared band buffer.
+  void BeginOffscreen(const Camera& camera, int w, int h);
+  void FlushTo(uint16_t* out);
   // Adds a world-space vertex, returns its index in this frame's batch.
   int AddVertex(const Vec3& world);
   // Flat-shaded triangle: the colour is applied to all three vertices.
@@ -72,6 +78,7 @@ class Renderer {
     ground_ = colour;
     hasGround_ = true;
   }
+  void ClearGroundBackdrop() { hasGround_ = false; }
   int NumTriangles() const { return nt_ + nc_; }
   int NumVertices() const { return nv_; }
   int DroppedTriangles() const { return dropped_; }
@@ -87,6 +94,8 @@ class Renderer {
   void Line(int x0, int y0, int x1, int y1, uint16_t colour, uint8_t thickness = 1);
   void Ring(int cx, int cy, int radius, uint16_t colour);
   void Dot(int cx, int cy, int radius, uint16_t colour);
+  // Blits an RGB565 image (e.g. the attitude PIP) with no scaling.
+  void Image(int x, int y, int w, int h, const uint16_t* pixels);
 
   static const int MAX_VERTS = 800;
   static const int MAX_TRIS = 1400;
@@ -102,15 +111,19 @@ class Renderer {
     uint16_t c[3];
   };
   struct Overlay {
-    enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_LINE, OV_RING, OV_DOT } kind;
+    enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_LINE, OV_RING, OV_DOT, OV_IMAGE } kind;
     int16_t x, y, w, h;
     uint16_t colour;
     uint8_t scale;
+    const uint16_t* img;  // OV_IMAGE only
     char text[32];
   };
 
   void AddOverlay(Overlay& o);
   void DrawOverlays(uint16_t* colourBuf, int bandY, int bandH);
+  // Target size of the current frame (the screen, or a small offscreen patch).
+  int w_ = SCR_W, h_ = SCR_H, bandH_ = BAND_HEIGHT;
+  uint16_t* out_ = nullptr;  // offscreen destination, or null for the display
 
   void AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
                   const uint16_t colours[3]);

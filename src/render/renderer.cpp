@@ -15,15 +15,17 @@ static inline uint32_t FlushNowUs() { return 0; }
 #endif
 
 namespace {
-inline float FocalLength(const Camera& cam) {
-  return (SCR_H * 0.5f) / tanf(cam.fovY * 0.5f);
+// Focal length and projection for an arbitrary target size, so the same
+// rasteriser can fill the screen or the small attitude window.
+inline float FocalLength(int h, const Camera& cam) {
+  return (h * 0.5f) / tanf(cam.fovY * 0.5f);
 }
 
-inline RenderSVert ProjectPoint(float focal, const RenderVVert& v) {
+inline RenderSVert ProjectPoint(int w, int h, float focal, const RenderVVert& v) {
   RenderSVert s;
   const float iz = 1.0f / v.z;
-  s.x = SCR_W * 0.5f + focal * v.x * iz;
-  s.y = SCR_H * 0.5f - focal * v.y * iz;
+  s.x = w * 0.5f + focal * v.x * iz;
+  s.y = h * 0.5f - focal * v.y * iz;
   s.invw = iz;
   return s;
 }
@@ -58,8 +60,31 @@ void Camera::Update() {
 void Renderer::Begin(const Camera& camera, BandDisplay* display) {
   cam_ = camera;
   display_ = display;
+  w_ = SCR_W;
+  h_ = SCR_H;
+  bandH_ = BAND_HEIGHT;
+  out_ = nullptr;
   nv_ = nt_ = nc_ = no_ = 0;
   dropped_ = 0;
+}
+
+//==============================================================================
+void Renderer::BeginOffscreen(const Camera& camera, int w, int h) {
+  cam_ = camera;
+  display_ = nullptr;
+  w_ = w;
+  h_ = h;
+  bandH_ = h;  // one band: the target is small
+  out_ = nullptr;
+  nv_ = nt_ = nc_ = no_ = 0;
+  dropped_ = 0;
+}
+
+//==============================================================================
+void Renderer::FlushTo(uint16_t* out) {
+  out_ = out;
+  Flush();
+  out_ = nullptr;
 }
 
 //==============================================================================
@@ -73,7 +98,7 @@ int Renderer::AddVertex(const Vec3& world) {
   v.x = cam_.view.r0.Dot(d);
   v.y = cam_.view.r1.Dot(d);
   v.z = cam_.view.r2.Dot(d);
-  sv_[nv_] = ProjectPoint(FocalLength(cam_), v);
+  sv_[nv_] = ProjectPoint(w_, h_, FocalLength(h_, cam_), v);
   return nv_++;
 }
 
@@ -140,17 +165,17 @@ void Renderer::AddTriangle(int i0, int i1, int i2, uint16_t colour) {
 //==============================================================================
 void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
                           const uint16_t colours[3]) {
-  const float focal = FocalLength(cam_);
-  const RenderSVert s0 = ProjectPoint(focal, a);
-  const RenderSVert s1 = ProjectPoint(focal, b);
-  const RenderSVert s2 = ProjectPoint(focal, c);
+  const float focal = FocalLength(h_, cam_);
+  const RenderSVert s0 = ProjectPoint(w_, h_, focal, a);
+  const RenderSVert s1 = ProjectPoint(w_, h_, focal, b);
+  const RenderSVert s2 = ProjectPoint(w_, h_, focal, c);
   // Near-plane clipping produces many triangles that are entirely off screen;
   // reject them before they fill the buffer.
   const float minX = Minimum(s0.x, Minimum(s1.x, s2.x));
   const float maxX = Maximum(s0.x, Maximum(s1.x, s2.x));
   const float minY = Minimum(s0.y, Minimum(s1.y, s2.y));
   const float maxY = Maximum(s0.y, Maximum(s1.y, s2.y));
-  if (maxX < 0.0f || minX > SCR_W - 1 || maxY < 0.0f || minY > SCR_H - 1) return;
+  if (maxX < 0.0f || minX > w_ - 1 || maxY < 0.0f || minY > h_ - 1) return;
   if (nc_ >= MAX_CLIPPED) {
     dropped_++;
     return;
@@ -192,7 +217,7 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
   int x0 = (int)ceilf(minX);
   int x1 = (int)floorf(maxX);
   if (x0 < 0) x0 = 0;
-  if (x1 > SCR_W - 1) x1 = SCR_W - 1;
+  if (x1 > w_ - 1) x1 = w_ - 1;
   if (y0 > y1 || x0 > x1) return;
 
   // Edge functions E(p) = (b-a) x (p-a); each is proportional to the opposite vertex's
@@ -255,7 +280,7 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
     w1 -= e1dy * dx;
     w2 -= e2dy * dx;
 
-    const int rowIdx = (y - bandY) * SCR_W;
+    const int rowIdx = (y - bandY) * w_;
     uint16_t* col = colourBuf + rowIdx;
     uint16_t* dep = depthBuf + rowIdx;
 
@@ -389,6 +414,21 @@ void Renderer::Dot(int cx, int cy, int radius, uint16_t colour) {
 }
 
 //==============================================================================
+void Renderer::Image(int x, int y, int w, int h, const uint16_t* pixels) {
+  Overlay o;
+  o.kind = Overlay::OV_IMAGE;
+  o.x = (int16_t)x;
+  o.y = (int16_t)y;
+  o.w = (int16_t)w;
+  o.h = (int16_t)h;
+  o.colour = 0;
+  o.scale = 1;
+  o.img = pixels;
+  o.text[0] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
 void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
   for (int i = 0; i != no_; ++i) {
     const Overlay& o = overlays_[i];
@@ -407,10 +447,10 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
               for (int yy = 0; yy != s; ++yy) {
                 const int sy = py + yy - bandY;
                 if (sy < 0 || sy >= bandH) continue;
-                uint16_t* dst = colourBuf + sy * SCR_W;
+                uint16_t* dst = colourBuf + sy * w_;
                 for (int xx = 0; xx != s; ++xx) {
                   const int sx = px + xx;
-                  if (sx >= 0 && sx < SCR_W) dst[sx] = o.colour;
+                  if (sx >= 0 && sx < w_) dst[sx] = o.colour;
                 }
               }
             }
@@ -423,8 +463,8 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
         const int y0 = Maximum(o.y, bandY);
         const int y1 = Minimum(o.y + o.h, bandY + bandH);
         for (int y = y0; y < y1; ++y) {
-          uint16_t* dst = colourBuf + (y - bandY) * SCR_W;
-          for (int x = Maximum(o.x, 0); x < Minimum(o.x + o.w, SCR_W); ++x) dst[x] = o.colour;
+          uint16_t* dst = colourBuf + (y - bandY) * w_;
+          for (int x = Maximum(o.x, 0); x < Minimum(o.x + o.w, w_); ++x) dst[x] = o.colour;
         }
         break;
       }
@@ -439,10 +479,10 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
           for (int t = 0; t != th; ++t) {
             const int py = y + t;
             if (py < bandY || py >= bandY + bandH) continue;
-            uint16_t* dst = colourBuf + (py - bandY) * SCR_W;
+            uint16_t* dst = colourBuf + (py - bandY) * w_;
             for (int u = 0; u != th; ++u) {
               const int px = x + u;
-              if (px >= 0 && px < SCR_W) dst[px] = o.colour;
+              if (px >= 0 && px < w_) dst[px] = o.colour;
             }
           }
           if (x == x1 && y == y1) break;
@@ -465,14 +505,28 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
           const int y = o.y + dy;
           if (y < bandY || y >= bandY + bandH) continue;
           const int half = (int)sqrtf((float)(r * r - dy * dy));
-          uint16_t* dst = colourBuf + (y - bandY) * SCR_W;
+          uint16_t* dst = colourBuf + (y - bandY) * w_;
           if (o.kind == Overlay::OV_DOT) {
-            for (int x = Maximum(o.x - half, 0); x <= Minimum(o.x + half, SCR_W - 1); ++x)
+            for (int x = Maximum(o.x - half, 0); x <= Minimum(o.x + half, w_ - 1); ++x)
               dst[x] = o.colour;
           } else {
             const int xl = o.x - half, xr = o.x + half;
-            if (xl >= 0 && xl < SCR_W) dst[xl] = o.colour;
-            if (xr >= 0 && xr < SCR_W) dst[xr] = o.colour;
+            if (xl >= 0 && xl < w_) dst[xl] = o.colour;
+            if (xr >= 0 && xr < w_) dst[xr] = o.colour;
+          }
+        }
+        break;
+      }
+      case Overlay::OV_IMAGE: {
+        if (!o.img) break;
+        for (int sy = 0; sy != o.h; ++sy) {
+          const int y = o.y + sy;
+          if (y < bandY || y >= bandY + bandH) continue;
+          uint16_t* dst = colourBuf + (y - bandY) * w_;
+          const uint16_t* src = o.img + sy * o.w;
+          for (int sx = 0; sx != o.w; ++sx) {
+            const int x = o.x + sx;
+            if (x >= 0 && x < w_) dst[x] = src[sx];
           }
         }
         break;
@@ -483,59 +537,66 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
 
 //==============================================================================
 void Renderer::Flush() {
+  // One band buffer serves both targets: a screen band is SCR_W * BAND_HEIGHT
+  // words and an offscreen target may not exceed that (asserted by callers).
   static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
   static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
   rasterUs_ = pushUs_ = 0;
 
   // Horizon row: where a horizontal view ray projects. This camera has no
   // roll, so the horizon is a single row. Everything below it is ground.
-  const float focal = FocalLength(cam_);
+  const float focal = FocalLength(h_, cam_);
   const bool groundFill = hasGround_ && fabsf(cam_.up.z) > 0.1f;
-  const int horizonY = (int)(SCR_H * 0.5f + focal * (cam_.forward.z / cam_.up.z));
+  const int horizonY = (int)(h_ * 0.5f + focal * (cam_.forward.z / cam_.up.z));
 
   // Below the horizon the ground fades from haze at the horizon to a darker
   // valley floor at the bottom of the screen.
   const uint16_t groundNear = ScaleColour(ground_, 0.65f);
+  const int numBands = h_ / bandH_;
 
-  for (int band = NUM_BANDS - 1; band >= 0; --band) {
-    const int bandY = band * BAND_HEIGHT;
+  for (int band = numBands - 1; band >= 0; --band) {
+    const int bandY = band * bandH_;
     uint16_t* colour = colourBuf;
     const uint32_t tRaster = FlushNowUs();
 
-    for (int row = 0; row != BAND_HEIGHT; ++row) {
+    for (int row = 0; row != bandH_; ++row) {
       const int y = bandY + row;
-      const float t = (float)y / (float)(SCR_H - 1);
+      const float t = (float)y / (float)(h_ - 1);
       uint16_t c = Lerp565(skyTop_, skyHorizon_, t);
       if (groundFill && y > horizonY) {
-        const float gt = (float)(y - horizonY) / (float)(SCR_H - 1 - horizonY);
+        const float gt = (float)(y - horizonY) / (float)(h_ - 1 - horizonY);
         c = Lerp565(ground_, groundNear, gt);
       }
-      uint16_t* dst = colour + row * SCR_W;
-      for (int x = 0; x != SCR_W; ++x) dst[x] = c;
+      uint16_t* dst = colour + row * w_;
+      for (int x = 0; x != w_; ++x) dst[x] = c;
     }
-    memset(depthBuf, 0, sizeof(depthBuf));
+    memset(depthBuf, 0, (size_t)w_ * bandH_ * sizeof(uint16_t));
 
     // Span sources (raycast terrain) draw before the 3D triangles so the
     // glider composites over them through the depth buffer. Bands arrive
     // bottom-to-top, which their column marching relies on.
-    if (bgFn_) bgFn_(bandY, BAND_HEIGHT, colour, depthBuf, bgCtx_);
+    if (bgFn_) bgFn_(bandY, bandH_, colour, depthBuf, bgCtx_);
 
     for (int i = 0; i != nt_; ++i) {
       const STri& t = tris_[i];
       const uint16_t colours[3] = {vcol_[t.v[0]], vcol_[t.v[1]], vcol_[t.v[2]]};
       RasteriseTriangle(sv_[t.v[0]], sv_[t.v[1]], sv_[t.v[2]], colours, colour, depthBuf, bandY,
-                        BAND_HEIGHT);
+                        bandH_);
     }
     for (int i = 0; i != nc_; ++i) {
       const CTri& t = clipped_[i];
-      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, BAND_HEIGHT);
+      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, bandH_);
     }
 
-    DrawOverlays(colour, bandY, BAND_HEIGHT);
+    DrawOverlays(colour, bandY, bandH_);
     const uint32_t tPush = FlushNowUs();
     rasterUs_ += tPush - tRaster;
 
-    if (display_) display_->PushBand(bandY, BAND_HEIGHT, colour);
+    if (out_) {
+      memcpy(out_ + (size_t)bandY * w_, colour, (size_t)w_ * bandH_ * sizeof(uint16_t));
+    } else if (display_) {
+      display_->PushBand(bandY, bandH_, colour);
+    }
     pushUs_ += FlushNowUs() - tPush;
   }
 }

@@ -74,11 +74,20 @@ receiver's signal wire connects directly.
   horizontal = aileron, vertical = elevator. A tap relaunches after a crash;
   crashes also auto-relaunch after 2 s.
 - **SETUP** (bottom-right button, touch): opens the settings panel - plane,
-  scenery, wind, turbulence, stick expo, reset to defaults, resume. The flight
-  pauses while it is open and resumes when it closes (or after 10 s idle).
+  view, scenery, wind, turbulence, stick expo, reset to defaults, resume. The
+  flight pauses while it is open and resumes when it closes (or after 10 s idle).
   Settings are saved to NVS and restored at boot.
 
-## Scenery and gliders
+| View mode | What you see |
+| --- | --- |
+| Chase | Camera behind the model at a constant size, horizon always level and in frame, plus the attitude window in the top right. |
+| Pilot | A fixed eye on the ground at the launch point, 1.7 m up, tracking the model. It zooms with distance, but never enough to lose the ground. |
+
+The **attitude window** (top right, chase mode) is a second view from the same
+pilot eye aimed at the model: flat background, no ground, no horizon, just the
+model, so roll, pitch and yaw are readable at a glance. It costs 2.4 ms a frame.
+Switch views with the **VIEW** row in SETUP, or `V` on the serial console.
+
 
 | Glider | Throw | Character |
 | --- | --- | --- |

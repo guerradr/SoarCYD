@@ -27,6 +27,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "content test build failed" }
     & ./pc/content_test.exe
     if ($LASTEXITCODE -ne 0) { throw "plane/scenery/menu check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/pip_test.cpp src/render/renderer.cpp pc/../src/render/glider_view.cpp src/sim/flight.cpp src/terrain.cpp src/content.cpp -o pc/pip_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "attitude window test build failed" }
+    & ./pc/pip_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "attitude window check failed" }
 }
 finally {
     Pop-Location

@@ -362,4 +362,55 @@ synthetic touch soak (menu taps, stick hold and drag) was run.
 7. **EdgeTX Lua track** (AGENTS.md rule 13) is a separate deliverable and does
    not block any of the above.
 
+## 10. v0.20: the two RC views and the attitude window
+
+Owner asked for a real RC-simulator camera setup. Implemented:
+
+- **Renderer can now target any size.** `BeginOffscreen(camera, w, h)` +
+  `FlushTo(out)` rasterise into a caller's buffer with width/height/stride per
+  frame (a screen band is `SCR_W * BAND_HEIGHT`, the attitude window is one
+  80x48 band). The screen path is unchanged and the raster oracles (T1-T5b, band
+  identity) still pass, which is what makes the refactor safe.
+- **Pilot view** (`src/cameras.h`, `Settings::view`): a fixed eye on the ground
+  at the launch point, 1.7 m above the terrain, tracking the model. The lens
+  zooms by distance (`fov = span/(fraction * distance)`), and the aim is clamped
+  so the horizon row always stays inside the frame. When the model is thrown
+  high, the lens widens just enough to keep it in frame and the model rides
+  high rather than the view pointing into empty sky.
+  - The honest trade-off: with the ground as a hard requirement, a model 20-25
+    degrees above the horizon cannot be shown with a telephoto lens - the lens
+    must be at least twice that angle. So the pilot view is wide whenever the
+    model is high, exactly like standing on a hill. `AimPilotCamera`'s `fraction`
+    and `maxFov` are the two constants to turn if it feels too wide.
+- **Attitude window (PIP)**, top right, chase mode only: rendered from the same
+  pilot eye, aimed at the model, with a flat background and *no* ground or
+  horizon - just the model against the frame, so the frame edges are the level
+  reference. It reuses the frame's renderer (a second `Renderer` instance is
+  ~34 KB of DRAM, which overflowed the build) and is blitted as a new
+  `OV_IMAGE` overlay. Measured cost: 2.4 ms a frame.
+- **Menu**: new VIEW row (Chase / Pilot), persisted in NVS as `view`. Row
+  geometry moved to `MenuLayout` in `menu.h` so the tests and the drawing cannot
+  drift apart; rows are 24 px apart now, eight of them.
+- **Serial**: `V` cycles the view.
+
+Verification (all numeric):
+- `pc/cam_test.cpp` E4: over a 61-point sweep (8-248 m, -40 to +44 degrees) the
+  horizon row stays between rows 11 and 229 of 240 with a 10 px margin, the
+  model stays inside the vertical half-angle, and it is dead centre whenever the
+  ground clamp did not engage; E5: at 80 degrees elevation the aim stops at the
+  horizon limit (pitch 0.65 rad) with a 1.40 rad lens, and a centred aim would
+  have needed 2.84 rad; E6: the attitude window keeps the model inside 80x48 and
+  at least 12 px wide from 8 m to 248 m.
+- `pc/pip_test.cpp` P1-P3: the model is drawn (25 px) on a provably flat
+  background (1 distinct background colour), a 40 degree bank rotates the
+  silhouette 40.1 degrees, and it is still drawn at 250 m.
+- `tools/pip_verify.py` on a device dump: border 264 px, flat background 3782
+  px, model 58 px.
+- Pilot view dump: horizon in frame at row 205 with ground filling the bottom of
+  the panel.
+- Device: chase + attitude window 21-22 fps (raster 13.7, push 20.2, pip 2.4);
+  pilot view 18 fps (the wider lens covers more terrain, so the raster costs
+  more and the window is off).
+
+
 
