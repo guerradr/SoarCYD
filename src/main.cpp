@@ -1,13 +1,18 @@
 // PicaSim CYD port - entry point.
-// v0.2: banded software 3D renderer on the CYD display.
+// v0.4: flyable Weasel on the Meadow slope: PicaSim flight model, banded 3D
+// renderer, touch stick and S.Bus input, HUD.
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
 
 #include "config.h"
+#include "data/glider_data.h"
+#include "data/terrain_data.h"
+#include "host/sbus.h"
 #include "math3d.h"
-#include "render/mesh.h"
+#include "render/glider_view.h"
 #include "render/renderer.h"
+#include "sim/flight.h"
 #include "terrain.h"
 
 static TFT_eSPI tft;
@@ -20,25 +25,134 @@ static Terrain terrain;
 static Renderer renderer;
 static BandDisplay* display = nullptr;
 static Camera camera;
+static Glider glider;
+static World world;
+static SbusState sbus;
 
-// A tiny glider drawn from boxes, in PicaSim's local frame (X forward, Y left, Z up).
-static void draw_glider(Renderer& r, const Transform& tm) {
-  MeshPaint paint(r, tm, Vec3(-0.5f, -0.4f, 0.8f));
-  const uint16_t white = RGB565(230, 230, 225);
-  const uint16_t red = RGB565(200, 60, 50);
-  const uint16_t dark = RGB565(60, 60, 70);
-  paint.Box(Vec3(0, 0, 0), Vec3(0.36f, 0.035f, 0.045f), white);        // fuselage
-  paint.Box(Vec3(0.12f, 0, 0.01f), Vec3(0.1f, 0.42f, 0.008f), red);     // wing
-  paint.Box(Vec3(-0.3f, 0, 0.07f), Vec3(0.05f, 0.006f, 0.06f), white); // fin
-  paint.Box(Vec3(-0.3f, 0, 0.025f), Vec3(0.05f, 0.12f, 0.005f), white);// tailplane
-  paint.Box(Vec3(0.3f, 0, 0.01f), Vec3(0.05f, 0.03f, 0.03f), dark);    // nose
+static float channels[10] = {0};
+static bool rcValid = false;
+static Vec3 touchStick(0, 0, 0);  // ail, ele, rud in -1..1
+static bool touchActive = false;
+
+static const float PHYS_DT = 1.0f / 200.0f;
+
+//------------------------------------------------------------------------------
+static void launch() {
+  const Vec3 p(kTerrainCameraX, kTerrainCameraY,
+               terrain.Height(kTerrainCameraX, kTerrainCameraY) + 30.0f);
+  Mat3 rot;  // +X forward
+  glider.Relaunch(p, rot, kWeasel.launchSpeed);
+  camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
+  camera.forward = rot.RowX();
 }
 
+//------------------------------------------------------------------------------
+static void init_world() {
+  world.terrain = &terrain;
+  world.turbulence = 0.3f;
+  // Blow the wind uphill at the launch point so the slope gives lift.
+  const float e = 4.0f;
+  const float hx = (terrain.Height(kTerrainCameraX + e, kTerrainCameraY) -
+                    terrain.Height(kTerrainCameraX - e, kTerrainCameraY)) / (2 * e);
+  const float hy = (terrain.Height(kTerrainCameraX, kTerrainCameraY + e) -
+                    terrain.Height(kTerrainCameraX, kTerrainCameraY - e)) / (2 * e);
+  Vec3 uphill(hx, hy, 0);
+  if (uphill.LengthSquared() < 1e-6f) uphill = Vec3(1, 0, 0);
+  world.wind = uphill.Normalised() * 6.0f;
+  Serial.printf("[wind] %.2f %.2f 0\n", world.wind.x, world.wind.y);
+}
+
+//------------------------------------------------------------------------------
+static void touch_map(int rx, int ry, int* sx, int* sy) {
+  const int x = (int)ClampToRange(rx, 200, 3900);
+  const int y = (int)ClampToRange(ry, 200, 3900);
+  *sx = (x - 200) * (SCR_W - 1) / 3700;
+  *sy = (y - 200) * (SCR_H - 1) / 3700;
+}
+
+//------------------------------------------------------------------------------
+static void read_input(bool crashed) {
+  // S.Bus first: when the receiver is present it is the real controller.
+  SbusPoll(&sbus);
+  rcValid = sbus.valid;
+  channels[0] = channels[1] = channels[2] = channels[3] = 0.0f;
+  if (rcValid) {
+    channels[0] = sbus.stick[0] / 1024.0f;   // aileron
+    channels[1] = -sbus.stick[1] / 1024.0f;  // elevator: pull back = nose up
+    channels[3] = sbus.stick[2] / 1024.0f;   // throttle
+    channels[2] = sbus.stick[3] / 1024.0f;   // rudder
+  }
+
+  touchActive = false;
+  if (touch.touched()) {
+    const TS_Point p = touch.getPoint();
+    int sx, sy;
+    touch_map(p.x, p.y, &sx, &sy);
+    if (crashed) {
+      launch();
+      return;
+    }
+    // Virtual stick: centre (86, 168), full deflection at 64 px.
+    // Drag down = pull back = nose up (negative elevator channel).
+    touchStick.x = ClampToRange((sy - 168) / 64.0f, -1.0f, 1.0f);
+    touchStick.y = ClampToRange((sx - 86) / 64.0f, -1.0f, 1.0f);
+    touchActive = true;
+    if (!rcValid) {
+      channels[1] = -touchStick.x;
+      channels[0] = touchStick.y;
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+static void update_camera(float dt) {
+  const Vec3 forward = glider.Body().rot.RowX();
+  const Vec3 want = glider.Body().pos - forward * 7.0f + Vec3(0, 0, 2.5f);
+  const float k = 1.0f - expf(-dt * 6.0f);
+  camera.pos += (want - camera.pos) * k;
+  camera.forward = (glider.Body().pos + forward * 2.0f - camera.pos).Normalised();
+  camera.up = Vec3(0, 0, 1);
+  camera.Update();
+}
+
+//------------------------------------------------------------------------------
+static void draw_hud(float fps, float vario) {
+  char buf[64];
+  const uint16_t bg = TFT_BLACK;
+  tft.fillRect(0, 0, 150, 34, bg);
+  tft.setTextColor(TFT_WHITE, bg);
+  snprintf(buf, sizeof buf, "%4.1f m/s", glider.Speed());
+  tft.drawString(buf, 4, 2, 2);
+  snprintf(buf, sizeof buf, "AGL %4.0f m", glider.Altitude() - terrain.Height(glider.Body().pos.x, glider.Body().pos.y));
+  tft.drawString(buf, 4, 18, 2);
+
+  tft.fillRect(0, 40, 150, 18, bg);
+  tft.setTextColor(vario >= 0 ? TFT_GREEN : TFT_ORANGE, bg);
+  snprintf(buf, sizeof buf, "vario %+4.1f m/s", vario);
+  tft.drawString(buf, 4, 42, 2);
+
+  tft.fillRect(SCR_W - 150, 0, 150, 18, bg);
+  tft.setTextColor(rcValid ? TFT_GREEN : TFT_YELLOW, bg);
+  tft.drawString(rcValid ? "RC S.Bus" : "touch stick", SCR_W - 146, 2, 2);
+
+  tft.fillRect(SCR_W - 90, SCR_H - 18, 90, 16, bg);
+  tft.setTextColor(TFT_DARKGREY, bg);
+  snprintf(buf, sizeof buf, "%.0f fps", fps);
+  tft.drawRightString(buf, SCR_W - 4, SCR_H - 16, 2);
+
+  if (touchActive) {
+    tft.drawCircle(86, 168, 40, TFT_DARKGREY);
+    tft.drawCircle(86, 168, 6, TFT_DARKGREY);
+    tft.fillCircle(86 + (int)(touchStick.y * 40), 168 - (int)(touchStick.x * 40), 8, TFT_WHITE);
+  }
+}
+
+//------------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.2 ===");
+  Serial.println("=== PicaSim CYD 0.4 ===");
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
@@ -52,48 +166,81 @@ void setup() {
   touch.begin(touchSpi);
   touch.setRotation(1);
 
-  display = CreateTftBandDisplay(tft);
+  SbusBegin();
 
-  terrain.LoadProcedural();
-  Serial.printf("terrain height at 0,0 = %.1f m\n", terrain.Height(0, 0));
+  display = CreateTftBandDisplay(tft);
+  terrain.LoadBaked();
+  init_world();
 
   camera.fovY = 0.9f;
   camera.nearZ = 0.3f;
-  camera.farZ = 400.0f;
-  camera.up = Vec3(0, 0, 1);
+  camera.farZ = 500.0f;
+
+  glider.Init(kWeasel, Vec3(kTerrainCameraX, kTerrainCameraY, terrain.Height(kTerrainCameraX, kTerrainCameraY) + 30.0f), Mat3());
+  launch();
+
+  Serial.printf("[sim] %s, mass %.3f kg, %d panels, heap %u\n", kWeasel.name, kWeasel.mass,
+                kWeasel.numPanels, ESP.getFreeHeap());
 }
 
+//------------------------------------------------------------------------------
 void loop() {
-  static uint32_t frames = 0;
-  static uint32_t last_ms = 0;
-  static float t = 0.0f;
-  t += 0.016f;
+  static uint32_t lastUs = micros();
+  static float accum = 0;
+  static float fps = 0, fpsAccum = 0;
+  static uint32_t fpsFrames = 0;
+  static float vario = 0;
 
-  // Orbit the camera around the hill, looking at it.
-  const Vec3 focus(0, 0, terrain.Height(0, 0) * 0.6f);
-  camera.pos = focus + Vec3(cosf(t * 0.4f) * 55.0f, sinf(t * 0.4f) * 55.0f, 18.0f);
-  camera.forward = focus - camera.pos;
-  camera.Update();
+  const uint32_t nowUs = micros();
+  float dt = (nowUs - lastUs) * 1e-6f;
+  lastUs = nowUs;
+  dt = ClampToRange(dt, 0.0f, 0.05f);
+
+  read_input(glider.Crashed());
+  glider.SetControls(channels);
+
+  accum += dt;
+  int steps = 0;
+  while (accum >= PHYS_DT && steps < 10) {
+    glider.Update(PHYS_DT, world);
+    accum -= PHYS_DT;
+    ++steps;
+  }
+  if (steps == 0 && accum > PHYS_DT * 10) accum = 0;  // fell behind: drop time
+
+  vario = vario * 0.95f + glider.Body().vel.z * 0.05f;
+  update_camera(dt);
 
   renderer.Begin(camera, display);
-  renderer.SetSky(RGB565(40, 90, 180), RGB565(170, 200, 230));
-  terrain.Render(renderer, camera, focus, 44.0f);
-
-  Transform planeTM;
-  planeTM.t = Vec3(0, 0, terrain.Height(0, 0) + 8.0f);
-  planeTM.m = Mat3::AxisAngle(Vec3(0, 0, 1), t * 0.5f);
-  draw_glider(renderer, planeTM);
-
-  const uint32_t renderStart = micros();
+  renderer.SetSky(RGB565(38, 92, 176), RGB565(176, 206, 232));
+  terrain.Render(renderer, camera, glider.Body().pos, 44.0f);
+  DrawGlider(renderer, glider);
   renderer.Flush();
-  const uint32_t renderUs = micros() - renderStart;
 
-  frames++;
-  const uint32_t now = millis();
-  if (now - last_ms >= 1000) {
-    Serial.printf("[fps] %lu frames/s, %d tris, flush %lu us, heap %u\n", (unsigned long)frames,
-                  renderer.NumTriangles(), (unsigned long)renderUs, ESP.getFreeHeap());
-    frames = 0;
-    last_ms = now;
+  fpsAccum += dt;
+  fpsFrames++;
+  if (fpsAccum > 0.5f) {
+    fps = fpsFrames / fpsAccum;
+    fpsAccum = 0;
+    fpsFrames = 0;
   }
+  draw_hud(fps, vario);
+
+  if (glider.Crashed()) {
+    tft.fillRect(0, SCR_H / 2 - 20, SCR_W, 44, TFT_BLACK);
+    tft.setTextColor(TFT_RED, TFT_BLACK);
+    tft.drawCentreString("CRASHED - tap to relaunch", SCR_W / 2, SCR_H / 2 - 8, 2);
+  }
+
+#ifdef PICASIM_RELEASE
+  // nothing
+#else
+  static uint32_t lastLog = 0;
+  if (millis() - lastLog > 5000) {
+    lastLog = millis();
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u rc %d\n", glider.Body().pos.x,
+                  glider.Body().pos.y, glider.Body().pos.z, glider.Speed(), ESP.getFreeHeap(),
+                  rcValid);
+  }
+#endif
 }

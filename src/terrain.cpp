@@ -75,10 +75,8 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
   const int side = 2 * half + 1;
   if (side > 26 || (int)(side * side) > Renderer::MAX_VERTS - 128) return;
 
-  const int ci = (int)floorf((focus.x - origin_.x) / cellSize_);
-  const int cj = (int)floorf((focus.y - origin_.y) / cellSize_);
-  const float x0 = origin_.x + (ci - half) * cellSize_;
-  const float y0 = origin_.y + (cj - half) * cellSize_;
+  const float x0 = focus.x - half * cell;
+  const float y0 = focus.y - half * cell;
 
   static int16_t idx[26 * 26];
   static float hs[26 * 26];

@@ -116,6 +116,18 @@ void GetFlightData(const GAerofoilDef& a, const GPanelDef& p, const AerofoilCont
 //==============================================================================
 Vec3 World::WindAt(const Vec3& pos) const {
   Vec3 w = wind;
+  // Ridge lift: the air rises where the wind blows into a slope.
+  if (terrain != nullptr) {
+    const float e = 2.0f;
+    const float hx = (terrain->Height(pos.x + e, pos.y) - terrain->Height(pos.x - e, pos.y)) / (2 * e);
+    const float hy = (terrain->Height(pos.x, pos.y + e) - terrain->Height(pos.x, pos.y - e)) / (2 * e);
+    const float lift = -(w.x * hx + w.y * hy);
+    if (lift > 0.0f) {
+      const float agl = pos.z - terrain->Height(pos.x, pos.y);
+      const float fade = 1.0f / (1.0f + agl / 40.0f);
+      w.z += Minimum(lift * fade, 8.0f);
+    }
+  }
   // Light turbulence: cheap pseudo-noise from position and wind strength.
   if (turbulence > 0.0f) {
     const float s = turbulence * 0.5f;

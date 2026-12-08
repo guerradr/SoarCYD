@@ -7,7 +7,7 @@ $zig = 'C:\tools\zig-x86_64-windows-0.17.1\zig.exe'
 if (-not (Test-Path $zig)) { throw "zig not found at $zig" }
 Push-Location $root
 try {
-    & $zig c++ -std=c++17 -O2 -I . pc/native_main.cpp src/render/renderer.cpp src/terrain.cpp -o pc/render_test.exe
+    & $zig c++ -std=c++17 -O2 -I src pc/native_main.cpp src/render/renderer.cpp src/render/glider_view.cpp src/sim/flight.cpp src/terrain.cpp -o pc/render_test.exe
     if ($LASTEXITCODE -ne 0) { throw "zig build failed" }
     & ./pc/render_test.exe pc/frame.ppm $Frame
     if ($LASTEXITCODE -ne 0) { throw "render failed" }
