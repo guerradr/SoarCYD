@@ -133,35 +133,60 @@ int main() {
             b.Style().skyTop != c.Style().skyTop,
         buf);
 
-  // C5: menu cycles and resets.
+  // C5: menu cycles and resets. Row y = MenuLayout::kRowY + row*kRowStep (the
+  // layout is shared with the menu so a spacing change cannot silently break
+  // the tap mapping).
   Menu menu;
   Settings s;
   bool consumed = false;
+  const int rowY = MenuLayout::kRowY, step = MenuLayout::kRowStep;
+  auto Row = [&](int row) { return rowY + row * step + step / 2; };  // centre of the row
   menu.Touch(240, 231, &s, &consumed);  // the SETUP/CLOSE button (bottom-right)
   const bool opened = menu.IsOpen() && consumed;
-  int action = menu.Touch(150, 36 + 10, &s, &consumed);  // PLANE row
+  int action = menu.Touch(150, Row(0), &s, &consumed);  // PLANE
   const bool planeCycled = (action & kMenuPlane) != 0 && s.plane == 1;
-  menu.Touch(150, 36 + 26 + 10, &s, &consumed);  // SCENERY
-  menu.Touch(150, 36 + 2 * 26 + 10, &s, &consumed);
-  menu.Touch(150, 36 + 3 * 26 + 10, &s, &consumed);
-  menu.Touch(150, 36 + 4 * 26 + 10, &s, &consumed);
+  action = menu.Touch(150, Row(1), &s, &consumed);  // VIEW
+  const bool viewCycled = (action & kMenuView) != 0 && s.view == 1;
+  menu.Touch(150, Row(2), &s, &consumed);  // SCENERY
+  menu.Touch(150, Row(3), &s, &consumed);  // WIND
+  menu.Touch(150, Row(4), &s, &consumed);  // TURBULENCE
+  menu.Touch(150, Row(5), &s, &consumed);  // EXPO
   const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
-  action = menu.Touch(150, 36 + 5 * 26 + 10, &s, &consumed);  // RESET
-  const bool reset = s.plane == 0 && s.scenery == 0 && s.wind == 2 && s.turbulence == 1 &&
-                     s.expo == 1 && (action & kMenuReset);
-  menu.Touch(150, 36 + 6 * 26 + 10, &s, &consumed);  // RESUME
+  action = menu.Touch(150, Row(6), &s, &consumed);  // RESET
+  const bool reset = s.plane == 0 && s.view == 0 && s.scenery == 0 && s.wind == 2 &&
+                     s.turbulence == 1 && s.expo == 1 && (action & kMenuReset);
+  menu.Touch(150, Row(7), &s, &consumed);  // RESUME
   const bool closed = !menu.IsOpen();
-  // Wrapping: plane 0 -> 1 -> 2 -> 0.
+  // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0.
   menu.SetOpen(true);
   s.plane = 0;
-  menu.Touch(150, 36 + 10, &s, &consumed);
-  menu.Touch(150, 36 + 10, &s, &consumed);
-  menu.Touch(150, 36 + 10, &s, &consumed);
-  const bool wrapped = s.plane == 0;
-  snprintf(buf, sizeof buf, "open %d, cycle %d, all %d, reset %d, close %d, wrap %d", opened,
-           planeCycled, allCycled, reset, closed, wrapped);
+  s.view = 0;
+  menu.Touch(150, Row(0), &s, &consumed);
+  menu.Touch(150, Row(0), &s, &consumed);
+  menu.Touch(150, Row(0), &s, &consumed);
+  menu.Touch(150, Row(1), &s, &consumed);
+  menu.Touch(150, Row(1), &s, &consumed);
+  const bool wrapped = s.plane == 0 && s.view == 0;
+  snprintf(buf, sizeof buf, "open %d, plane %d, view %d, all %d, reset %d, close %d, wrap %d",
+           opened, planeCycled, viewCycled, allCycled, reset, closed, wrapped);
   Check("C5 menu opens, cycles, resets, closes, wraps",
-        opened && planeCycled && allCycled && reset && closed && wrapped, buf);
+        opened && planeCycled && viewCycled && allCycled && reset && closed && wrapped, buf);
+
+  // C5b: every row must be inside the panel and report its own action.
+  {
+    bool okRows = true;
+    for (int row = 0; row != 8; ++row) {
+      Menu m;
+      m.SetOpen(true);
+      Settings r;
+      bool c = false;
+      const int a = m.Touch(150, Row(row), &r, &c);
+      const bool expectChange = row != 7;
+      if (!c) okRows = false;
+      if (expectChange != (a != kMenuNone)) okRows = false;
+    }
+    Check("C5b every row maps to its own action", okRows, "");
+  }
 
   // C6: a tap on the stick area while the menu is closed is not consumed.
   Menu closedMenu;
