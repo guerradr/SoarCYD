@@ -22,7 +22,10 @@
 #define SPEAKER_PIN 26
 
 // Renderer: horizontal bands pushed over SPI. Two bands are double buffered.
+// Overridable so the PC raster tests can run the same scene as one big band.
+#ifndef BAND_HEIGHT
 #define BAND_HEIGHT 16
+#endif
 #define NUM_BANDS (SCR_H / BAND_HEIGHT)
 
 #endif
