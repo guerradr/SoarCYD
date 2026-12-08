@@ -187,6 +187,19 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
   const float e0dx = b.x - a.x, e0dy = b.y - a.y;
   const float e1dx = c.x - b.x, e1dy = c.y - b.y;
   const float e2dx = a.x - c.x, e2dy = a.y - c.y;
+  // Conservative edge test: a pixel within eps of every edge counts as inside,
+  // so two triangles sharing an edge both cover it and no 1 px crack can open
+  // between them. Overdraw is harmless (opaque, depth-tested). eps is in
+  // barycentric units, far below a pixel but well above float rounding error.
+  const float eps = fabsf(area) * 1e-3f;
+  // Wireframe mode: 1/edge length per edge, to get pixel distances.
+  const bool wire = wireframe_;
+  float l0 = 0, l1 = 0, l2 = 0;
+  if (wire) {
+    l0 = 1.0f / sqrtf(e0dx * e0dx + e0dy * e0dy);
+    l1 = 1.0f / sqrtf(e1dx * e1dx + e1dy * e1dy);
+    l2 = 1.0f / sqrtf(e2dx * e2dx + e2dy * e2dy);
+  }
 
   for (int y = y0; y <= y1; ++y) {
     const float py = (float)y + 0.5f;
@@ -199,15 +212,26 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
     uint16_t* col = colourBuf + row;
     uint16_t* dep = depthBuf + row;
     for (int x = x0; x <= x1; ++x) {
-      if ((w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) || (w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f)) {
+      if ((w0 >= -eps && w1 >= -eps && w2 >= -eps) || (w0 <= eps && w1 <= eps && w2 <= eps)) {
         const float invw = (w0 * a.invw + w1 * b.invw + w2 * c.invw) * invArea;
         const uint16_t d = (uint16_t)ClampToRange(invw * 16384.0f, 0.0f, 65535.0f);
         if (d > dep[x]) {
-          dep[x] = d;
-          const int rr = (int)(w0 * ar + w1 * br + w2 * cr);
-          const int gg = (int)(w0 * ag + w1 * bg + w2 * cg);
-          const int bb2 = (int)(w0 * ab + w1 * bb + w2 * cb);
-          col[x] = (uint16_t)((rr << 11) | (gg << 5) | bb2);
+          bool draw = true;
+          if (wire) {
+            const float m = Minimum(fabsf(w0) * l0, Minimum(fabsf(w1) * l1, fabsf(w2) * l2));
+            draw = m < 1.2f;
+          }
+          if (draw) {
+            dep[x] = d;
+            if (wire) {
+              col[x] = 0xFFFF;
+            } else {
+              const int rr = (int)(w0 * ar + w1 * br + w2 * cr);
+              const int gg = (int)(w0 * ag + w1 * bg + w2 * cg);
+              const int bb2 = (int)(w0 * ab + w1 * bb + w2 * cb);
+              col[x] = (uint16_t)((rr << 11) | (gg << 5) | bb2);
+            }
+          }
         }
       }
       w0 += e0dx;

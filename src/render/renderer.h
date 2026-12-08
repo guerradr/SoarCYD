@@ -51,6 +51,9 @@ class Renderer {
 
   void Flush();  // rasterise all bands and push them
 
+  // Debug: draw triangle edges only, instead of filled triangles.
+  void SetWireframe(bool on) { wireframe_ = on; }
+
   void SetSky(uint16_t top, uint16_t horizon) { skyTop_ = top; skyHorizon_ = horizon; }
   int NumTriangles() const { return nt_ + nc_; }
   int NumVertices() const { return nv_; }
@@ -104,6 +107,7 @@ class Renderer {
   Overlay overlays_[MAX_OVERLAYS];
   int nv_ = 0, nt_ = 0, nc_ = 0, no_ = 0;
   int dropped_ = 0;
+  bool wireframe_ = false;
 };
 
 #endif

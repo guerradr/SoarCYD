@@ -9,8 +9,8 @@
 namespace {
 const Vec3 kLight = Vec3(-0.45f, -0.35f, 0.82f).Normalised();
 
-inline uint16_t Shade(uint16_t base, const Vec3& n) {
-  const float d = 0.35f + 0.65f * Maximum(0.0f, n.Dot(kLight));
+inline uint16_t Shade(uint16_t base, const Vec3& n, float contour) {
+  const float d = (0.3f + 0.8f * Maximum(0.0f, n.Dot(kLight))) * (0.9f + 0.1f * contour);
   return ScaleColour(base, d);
 }
 
@@ -69,7 +69,7 @@ float Terrain::Height(float x, float y) const {
 
 //==============================================================================
 void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius,
-                     uint16_t fogColour) const {
+                     uint16_t fogColour, bool checkerDebug) const {
   // Mesh at the heightmap's own resolution (finer cells would only interpolate).
   const float cell = cellSize_;
   const int half = (int)(radius / cell);
@@ -77,8 +77,14 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
   const int side = 2 * half + 1;
   if (side > 26 || (int)(side * side) > Renderer::MAX_VERTS - 128) return;
 
-  const float x0 = focus.x - half * cell;
-  const float y0 = focus.y - half * cell;
+  // World-anchor the grid on the heightmap lattice: as the glider moves, the
+  // vertices stay put in world space and the grid only re-centres one cell at a
+  // time instead of swimming under the terrain every frame.
+  const float cx = floorf(focus.x / cell) * cell;
+  const float cy = floorf(focus.y / cell) * cell;
+  const float x0 = cx - half * cell;
+  const float y0 = cy - half * cell;
+  const float edgeR = half * cell;
 
   static int16_t idx[26 * 26];
   static float hs[26 * 26];
@@ -92,9 +98,11 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
     }
   }
   // Smooth normal at a grid corner, from the neighbouring heights (no storage).
+  // +-2 cells of central difference: a wider stencil than the raw 10 m grid, so
+  // the shading reads as a surface instead of per-facet noise.
   auto cornerNormal = [&](int i, int j) {
-    const int i0 = i > 0 ? i - 1 : i, i1 = i + 1 < side ? i + 1 : i;
-    const int j0 = j > 0 ? j - 1 : j, j1 = j + 1 < side ? j + 1 : j;
+    const int i0 = i > 1 ? i - 2 : i, i1 = i + 2 < side ? i + 2 : i;
+    const int j0 = j > 1 ? j - 2 : j, j1 = j + 2 < side ? j + 2 : j;
     const float gx = (hs[j * side + i1] - hs[j * side + i0]) / ((i1 - i0) * cell);
     const float gy = (hs[j1 * side + i] - hs[j0 * side + i]) / ((j1 - j0) * cell);
     return Vec3(-gx, -gy, 1.0f).Normalised();
@@ -113,20 +121,39 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
       const float slope = 1.0f - n.z;
       uint16_t base = Mix565(grass, dry, ClampToRange(h / 55.0f, 0.0f, 1.0f));
       base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
-      uint16_t colour = Shade(base, n);
+      // Contour bands every 10 m: an up/down cue that survives weak contrast.
+      const float band = h / 10.0f;
+      const float frac = band - floorf(band);
+      const float contour = 1.0f - fabsf(frac - 0.5f) * 2.0f;
+      uint16_t colour = Shade(base, n, contour);
       const Vec3 wp(x0 + i * cell, y0 + j * cell, h);
       const float dist = (wp - cam.pos).Length();
-      colour = Mix565(colour, fogColour, ClampToRange((dist - 30.0f) / 110.0f, 0.0f, 0.85f));
+      // Distance fog, and a hard fade to sky before the grid edge so the
+      // square boundary never shows as a rhombus sawtooth against the sky.
+      float fog = ClampToRange((dist - 30.0f) / 110.0f, 0.0f, 0.85f);
+      const float ex = fabsf(wp.x - cx) / edgeR, ey = fabsf(wp.y - cy) / edgeR;
+      fog = Maximum(fog, ClampToRange((Maximum(ex, ey) - 0.7f) / 0.3f, 0.0f, 1.0f));
+      colour = Mix565(colour, fogColour, fog);
       r.SetVertexColour(idx[j * side + i], colour);
     }
   }
 
+  // Debug: alternate bright colours per grid cell, so holes in the surface
+  // are obvious at a glance on the real panel (serial command G toggles it).
+  const uint16_t checkA = RGB565(255, 0, 255);
+  const uint16_t checkB = RGB565(0, 255, 0);
   for (int j = 0; j + 1 < side; ++j) {
     for (int i = 0; i + 1 < side; ++i) {
       const int a = idx[j * side + i], b = idx[j * side + i + 1];
       const int c = idx[(j + 1) * side + i + 1], d = idx[(j + 1) * side + i];
-      r.AddTriangleSmooth(a, b, c);
-      r.AddTriangleSmooth(a, c, d);
+      if (checkerDebug) {
+        const uint16_t col = ((i + j) & 1) ? checkA : checkB;
+        r.AddTriangle(a, b, c, col);
+        r.AddTriangle(a, c, d, col);
+      } else {
+        r.AddTriangleSmooth(a, b, c);
+        r.AddTriangleSmooth(a, c, d);
+      }
     }
   }
 }

@@ -219,12 +219,17 @@ void setup() {
 
 //------------------------------------------------------------------------------
 void loop() {
-  // Serial commands: D = dump one frame, R = relaunch.
+  // Serial commands: D = dump one frame, R = relaunch, T = display self test,
+  // W = wireframe, G = per-cell checker debug.
+  static bool wireDebug = false;
+  static bool checkerDebug = false;
   while (Serial.available() > 0) {
     const int c = Serial.read();
     if (c == 'D') RequestFrameDump();
     if (c == 'R') launch();
     if (c == 'T') display_self_test();
+    if (c == 'W') wireDebug = !wireDebug;
+    if (c == 'G') checkerDebug = !checkerDebug;
   }
 
   static uint32_t lastUs = micros();
@@ -263,7 +268,8 @@ void loop() {
 
   renderer.Begin(camera, display);
   renderer.SetSky(SKY_TOP, SKY_HORIZON);
-  terrain.Render(renderer, camera, glider.Body().pos, 120.0f, SKY_HORIZON);
+  renderer.SetWireframe(wireDebug);
+  terrain.Render(renderer, camera, glider.Body().pos, 120.0f, SKY_HORIZON, checkerDebug);
   DrawGliderShadow(renderer, glider, terrain);
   DrawGlider(renderer, glider);
   queue_hud(renderer, fps, vario);

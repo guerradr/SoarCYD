@@ -17,9 +17,10 @@ class Terrain {
   float CellSize() const { return cellSize_; }
   const Vec3& Origin() const { return origin_; }
 
-  // Draws a square grid of cells around the camera target.
+  // Draws a square grid of cells around the camera target. checkerDebug paints
+  // alternating bright colours per cell instead of shaded terrain.
   void Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius,
-              uint16_t fogColour) const;
+              uint16_t fogColour, bool checkerDebug = false) const;
 
   int16_t* Raw() { return h_; }
   const int16_t* Raw() const { return h_; }
