@@ -80,7 +80,24 @@ the panel. Possible explanations, in order of how well they fit the evidence:
 6. **Colour-space mismatch** (BGR/inversion): would change colours, not shapes;
    the owner says the sky looks right, so this is unlikely.
 
-## 5. Suggested next tests (for the planning stage)
+## 5. Photo evidence (added after the owner supplied photos)
+
+The owner photographed the running panel: 10 photos in `fotos/` (JPEG). Two were examined in detail:
+
+- `1796746101522.jpg`: bright upper half, large brown lower half - consistent with sky above and the terrain mass below.
+- `1796746101561.jpg`: a dark band at the top, pale blue sky with the white glider silhouette clearly visible in the middle, brown terrain at the bottom, and small HUD marks.
+
+What this shows:
+
+- The panel IS rendering a coherent scene (sky, glider, ground), not garbage. So the fragmentation the owner reports is likely at the level of individual terrain facets and/or weak contrast, not a broken display path.
+- The photos are heavily exposed and blurry, so a pixel-level comparison with the serial frame dumps was not possible. The panel also looks brighter/paler than the dumped RGB565 values, which may be camera exposure, a colour-order/inversion setting, or backlight.
+
+Still open, and worth checking first in the next stage:
+
+- Compare a fresh photo, taken straight-on and unzoomed, with `frame_dump.py` output at the same moment (the dump includes the HUD, so alignment is possible).
+- Judge the facet contrast on the panel at 1:1: if the ground still reads as disconnected rhombi while the dump is smooth, the remaining suspects are the panel push path and the checker-like brightness spread of adjacent 10 m cells.
+
+## 6. Suggested next tests (for the planning stage)
 
 - Increase the dump fidelity: analyse at 1:1 with region statistics (done
   partly), or stream a *known synthetic image* (e.g., a gradient + grid) through
