@@ -178,3 +178,27 @@ Debug modes on the serial console: `W` = wireframe, `G` = per-cell checker.
 Measured after `v0.14`: 20 fps, heap 246644, `drop 0`, 774 vertices.
 Still open: whether the panel now reads as a solid slope - that needs the
 owner's eyes on the real display.
+
+## 10. v0.15: the mesh ground was replaced
+
+The owner still saw "rhombus/triangle shapes" after v0.14. Zoomed dumps showed
+the cause: a triangle mesh with per-vertex colours has a gradient discontinuity
+at every edge, so every quad reads as two shards - inherent to the mesh, not a
+bug. The ground is now a **column heightfield raycaster** (`v0.15`):
+
+- For each of the 320 columns, march the ground ray near to far, sampling the
+  heightmap bilinearly; when a sample projects above the highest row drawn so
+  far, draw a vertical span. Solid by construction - no triangles, no seams,
+  no LOD boundary, no contour aliasing. Hills occlude valleys via the span
+  painter; span depth is written so the glider still composites correctly.
+- Band rendering now runs bottom-to-top (the march needs it); the frame dump
+  captures by count and the dump tools reassemble bands in reverse order.
+- The mesh, its LOD grids and the vertex/index arrays are gone: 2 KB more heap
+  (248700), terrain costs 0 triangles / 0 vertices; the glider's 182 triangles
+  are all that remain. 20 fps measured, `drop 0`.
+- Kept: horizon-row ground backdrop, haze palette, debug commands.
+
+Remaining open item is still visual: how the panel reads at 1:1. The
+raycaster's spans give a classic voxel-look terrain; if stripes are still too
+strong, the next lever is sub-sample span-boundary refinement (bisect the
+height crossing) - cost, not structure.
