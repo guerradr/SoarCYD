@@ -54,6 +54,11 @@ class Glider {
 
   void Init(const GliderDef& def, const Vec3& pos, const Mat3& rot);
   void SetControls(const float channels[10]);
+  // Yaw damper: cancels sideslip (so a crosswind does not simply turn the
+  // model) and damps yaw rate. The baked elevon-only models have no rudder
+  // panel, and this is what gives the rudder stick authority. 0 = off.
+  void SetYawDamper(float strength) { yawDamper_ = strength; }
+  float YawDamper() const { return yawDamper_; }
   void Update(float dt, const World& world);
 
   const RigidBody& Body() const { return body_; }
@@ -71,6 +76,7 @@ class Glider {
   RigidBody body_;
   PanelState panels_[32];
   float channels_[10] = {0};
+  float yawDamper_ = 0.0f;
   bool crashed_ = false;
 };
 

@@ -2,9 +2,9 @@
 
 A small port of [PicaSim](https://github.com/Rowlhouse/PicaSim) to the CYD
 (ESP32-WROOM-32, 2.8" ST7789 320x240, XPT2046 touch, 4 MB flash, no PSRAM).
-It flies a **Weasel** slope glider over PicaSim's **Mountains** heightmap using
-PicaSim's own aerofoil/wing force model, with a banded software 3D renderer on
-the LCD. Everything runs in the ESP32's internal memory.
+It flies slope gliders over analytic ridge sites using PicaSim's own
+aerofoil/wing force model, with a banded software 3D renderer on the LCD.
+Everything runs in the ESP32's internal memory.
 
 ![a rendered frame](pc/frame.png)
 
@@ -13,18 +13,17 @@ the LCD. Everything runs in the ESP32's internal memory.
 | Piece | State |
 | --- | --- |
 | CYD firmware builds (`cyd2usb`, `cyd2usb_release`) | verified on this PC |
-| Renderer + terrain + glider frame | verified on the PC (image above) |
-| Flight model (Weasel) | verified on the PC: stable glide, symmetric elevator response |
-| Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, 243 KB heap free |
+| Renderer + terrain + glider frame | verified on the PC (image above) and on the device (numeric frame dumps) |
+| Flight model (Weasel, plus two derived variants) | verified on the PC: stable glide, symmetric elevator response, 9 plane/site combinations fly |
+| Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, ~249 KB heap free, ~33-45 fps |
 | DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
-| Device frame output | verified by streaming a real frame over serial (`tools/frame_dump.py`) |
-| Display image, touch mapping | not verifiable from the serial link; needs eyes on the panel |
+| Touch settings menu, touch stick | verified on the CYD over the same code path a finger uses |
+| Display image quality | measured only as numbers (frame dumps); needs eyes on the panel for "does it look good" |
 
-The firmware is flashed and running on the connected CYD (COM5): it boots,
-flies, reads the DSM2 satellite and streams its rendered frames back over
-serial for checking. What cannot be verified from a serial link is what the
-panel actually looks like - the open ground-rendering issue is documented for
-handover in [`docs/HANDOVER-ground.md`](docs/HANDOVER-ground.md).
+The firmware is flashed and running on the connected CYD (COM5). What cannot be
+verified from a serial link is how the panel looks to a person: the numeric
+checks (`tools/frame_verify.py`, `tools/vane_verify.py`) prove geometry, colours
+and laid-out instruments, not appeal.
 
 ## What is PicaSim and what was reused
 
@@ -74,6 +73,24 @@ receiver's signal wire connects directly.
 - **Touch** (last resort): drag the virtual stick in the lower-left area -
   horizontal = aileron, vertical = elevator. A tap relaunches after a crash;
   crashes also auto-relaunch after 2 s.
+- **SETUP** (bottom-right button, touch): opens the settings panel - plane,
+  scenery, wind, turbulence, stick expo, reset to defaults, resume. The flight
+  pauses while it is open and resumes when it closes (or after 10 s idle).
+  Settings are saved to NVS and restored at boot.
+
+## Scenery and gliders
+
+| Glider | Throw | Character |
+| --- | --- | --- |
+| Weasel | 10 m/s | the baked PicaSim model; the reference |
+| Ridge | 13 m/s | 1.6x span, 1.9x mass: floats, needs a firm throw |
+| Micro | 9 m/s | small and light, agile, leaves the slope easily |
+
+| Site | Summit | Slope at the launch | Look |
+| --- | --- | --- | --- |
+| Meadow | 70 m | 38.7 deg | green rolling hill, 6 trees |
+| Alpine | 100 m | 48.8 deg | snow-capped peak, deeper blue sky |
+| Coast | 48 m | 26.7 deg | low, wide, most trees |
 
 ## Build and checks
 
@@ -90,8 +107,9 @@ pio run -e cyd2usb_release -t upload
 Checks used while building (all run on this PC):
 
 ```powershell
-tools\check_fast.ps1            # CYD firmware builds
+tools\check_fast.ps1            # CYD build + raster/sun/camera/wind/content checks
 tools\build_native.ps1          # renders pc/frame.png with the same code
+tools\device_check.ps1          # dumps one frame per site and verifies it numerically
 # flight test (Zig is the PC compiler on this machine):
 & 'C:\tools\zig-x86_64-windows-0.17.1\zig.exe' c++ -std=c++17 -O2 -I src `
     pc/fly_test.cpp src/sim/flight.cpp src/terrain.cpp src/render/renderer.cpp -o pc/fly_test.exe
@@ -103,13 +121,14 @@ XML and its aerofoils) and `src/data/terrain_data.h` (from the Meadow heightmap)
 
 ## Limits of this build
 
-- One glider (Weasel), one site (Mountains slope), no menu, no sound, no AI, no
-  challenges, no saved settings.
+- Three gliders and three sites, all synthetic: no heightmap terrain, no sound,
+  no AI, no challenges, no scoring.
 - Ground contact is crash-or-rest, not a full wheel/collision model.
 - Wing wash interactions, engine wash, slop angles, tethers and tow ropes are
   not ported (they need parts of the game a glider does not use here).
 - Inertia is computed from part masses and positions rather than Bullet's
-  compound-shape principal inertia (an approximation).
+  compound-shape principal inertia (an approximation). The glider variants are
+  scaled from the baked Weasel rather than re-baked from the game.
 - The visual wing thickness is exaggerated so the glider is visible.
 
 ## Credits and licences

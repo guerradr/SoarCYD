@@ -21,7 +21,11 @@ time.sleep(1.5 + delay)  # let the board boot (and fly) if opening the port rese
 ser.reset_input_buffer()
 if pre:
     ser.write(pre.encode())
-    time.sleep(0.3)
+    time.sleep(0.6)  # a scene/plane change logs a couple of lines over serial
+    # Those log lines must not be read as pixel data: one stray byte shifts
+    # every pixel by half a word, which looks like catastrophic colour
+    # corruption in the dump (it is not the renderer).
+    ser.reset_input_buffer()
 ser.write(b"D")
 
 data = bytearray()

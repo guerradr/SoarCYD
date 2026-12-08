@@ -1,12 +1,16 @@
 // PicaSim CYD port - entry point.
 // v0.4: flyable Weasel on the Meadow slope: PicaSim flight model, banded 3D
 // renderer, touch stick and S.Bus input, HUD.
+// v0.19: touch menu for plane, scenery, wind, turbulence and expo.
 #include <Arduino.h>
+#include <Preferences.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
+#include <esp_system.h>
 
 #include "config.h"
 #include "chase_cam.h"
+#include "content.h"
 #include "sticks.h"
 #include "data/glider_data.h"
 #include "host/dsm.h"
@@ -16,6 +20,8 @@
 #include "render/renderer.h"
 #include "sim/flight.h"
 #include "terrain.h"
+#include "ui/menu.h"
+#include "wind_vane.h"
 
 static TFT_eSPI tft;
 static SPIClass touchSpi(VSPI);
@@ -32,11 +38,14 @@ static Glider glider;
 static World world;
 static SbusState sbus;
 static dsm_state dsm;
+static Preferences prefs;
+static Menu menu;
+static Settings settings;
 static const char* inputName = "touch";
 
 static float channels[10] = {0};
 static bool rcValid = false;
-static Vec3 touchStick(0, 0, 0);  // ail, ele, rud in -1..1
+static TouchAxes touchStick = {0.0f, 0.0f};  // ail, ele in -1..1
 static bool touchActive = false;
 
 // Chase-camera yaw, smoothed so the view can never tumble: it follows the
@@ -54,7 +63,11 @@ static void launch() {
   // glider in the lift band with the slope beside it.
   const Vec3 contour(-uphill.y, uphill.x, 0);
   const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
-  glider.Relaunch(p, rot, kWeasel.launchSpeed);
+  // Measurement: the baked Weasel trims at 12-13 m/s and stalls from a 6 m/s
+  // throw (crashed 2.8 s after launch every time), so the hand launch uses
+  // 10 m/s (per-glider, from the content table): it survives without input and
+  // still reads as a throw.
+  glider.Relaunch(p, rot, PlaneInfo(settings.plane).launchSpeed);
   camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
   camera.forward = rot.RowX();
   camera.up = Vec3(0, 0, 1);
@@ -65,12 +78,74 @@ static void launch() {
 //------------------------------------------------------------------------------
 static void init_world() {
   world.terrain = &terrain;
-  world.turbulence = 0.3f;
+  world.turbulence = kTurbulenceLevels[settings.turbulence];
   // Blow the wind uphill at the launch point so the slope gives lift.
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
-  world.wind = uphill * 6.0f;
-  Serial.printf("[wind] %.2f %.2f 0\n", world.wind.x, world.wind.y);
+  world.wind = uphill * kWindSpeeds[settings.wind];
+  Serial.printf("[wind] %.2f %.2f 0 (%.0f m/s uphill, turb %.1f)\n", world.wind.x,
+                world.wind.y, kWindSpeeds[settings.wind],
+                kTurbulenceLevels[settings.turbulence]);
+}
+
+//------------------------------------------------------------------------------
+static void load_settings() {
+  prefs.begin("picasim", false);
+  settings.plane = prefs.getUChar("plane", settings.plane);
+  settings.scenery = prefs.getUChar("scenery", settings.scenery);
+  settings.wind = prefs.getUChar("wind", settings.wind);
+  settings.turbulence = prefs.getUChar("turb", settings.turbulence);
+  settings.expo = prefs.getUChar("expo", settings.expo);
+  // Guard against a stale or hand-edited NVS blob.
+  settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
+  settings.scenery = ClampToRange(settings.scenery, 0, Terrain::kStyleCount - 1);
+  settings.wind = ClampToRange(settings.wind, 0, 4);
+  settings.turbulence = ClampToRange(settings.turbulence, 0, 2);
+  settings.expo = ClampToRange(settings.expo, 0, 2);
+}
+
+//------------------------------------------------------------------------------
+static void save_settings() {
+  prefs.putUChar("plane", (uint8_t)settings.plane);
+  prefs.putUChar("scenery", (uint8_t)settings.scenery);
+  prefs.putUChar("wind", (uint8_t)settings.wind);
+  prefs.putUChar("turb", (uint8_t)settings.turbulence);
+  prefs.putUChar("expo", (uint8_t)settings.expo);
+}
+
+//------------------------------------------------------------------------------
+static void start_flight() {
+  Vec3 site, uphill;
+  terrain.LaunchSite(&site, &uphill);
+  glider.Init(PlaneDef(settings.plane), Vec3(site.x, site.y, site.z + 30.0f), Mat3());
+  // Yaw damper: the baked model is elevon-only (no rudder panel), so without
+  // it a 6 m/s crosswind turns the glider instead of pushing it across the
+  // slope, and the rudder stick does nothing.
+  glider.SetYawDamper(1.0f);
+  launch();
+}
+
+//------------------------------------------------------------------------------
+static void apply_settings(int action) {
+  if (action == kMenuNone) return;
+  // Anything that reaches here can set these, so clamp before indexing.
+  settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
+  settings.scenery = ClampToRange(settings.scenery, 0, Terrain::kStyleCount - 1);
+  settings.wind = ClampToRange(settings.wind, 0, 4);
+  settings.turbulence = ClampToRange(settings.turbulence, 0, 2);
+  settings.expo = ClampToRange(settings.expo, 0, 2);
+  if (action & (kMenuScenery | kMenuReset)) terrain.SetStyle(settings.scenery);
+  if (action & (kMenuScenery | kMenuWind | kMenuTurbulence | kMenuReset)) init_world();
+  if (action & (kMenuPlane | kMenuReset)) {
+    start_flight();
+  } else if (action & (kMenuScenery | kMenuWind | kMenuTurbulence)) {
+    launch();
+  }
+  save_settings();
+  Serial.printf("[menu] plane %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
+                PlaneInfo(settings.plane).name, Terrain::StyleAt(settings.scenery).name,
+                kWindSpeeds[settings.wind], kTurbulenceLevels[settings.turbulence],
+                kExpoLevels[settings.expo]);
 }
 
 //------------------------------------------------------------------------------
@@ -80,6 +155,43 @@ static void touch_map(int rx, int ry, int* sx, int* sy) {
   *sx = (x - 200) * (SCR_W - 1) / 3700;
   *sy = (y - 200) * (SCR_H - 1) / 3700;
 }
+
+//------------------------------------------------------------------------------
+// Everything one finger contact does, from both the real panel and the
+// synthetic serial point used by the tools (S x y / X).
+static uint32_t lastTouchMs = 0;  // when the finger (or serial tap) last acted
+
+static void touch_point(int sx, int sy, bool fresh, bool crashed) {
+  lastTouchMs = millis();
+  if (fresh) {
+    bool consumed = false;
+    const int action = menu.Touch(sx, sy, &settings, &consumed);
+    apply_settings(action);
+    if (consumed) return;
+  }
+  if (menu.IsOpen()) return;  // the panel owns the screen while it is up
+  if (crashed) {
+    launch();
+    return;
+  }
+  // Virtual stick: centre (86, 168), full deflection at 64 px. Right is
+  // positive aileron, up is positive elevator (the dot follows the finger).
+  touchStick = TouchStickAxes(sx, sy, 86, 168, 64.0f);
+  touchActive = true;
+  // Full-deflection stick: no RC in use, so the touch is the only input.
+  if (!rcValid) {
+    channels[0] = touchStick.ail;
+    channels[1] = touchStick.ele;
+  }
+}
+
+static bool heldStick = false;  // synthetic finger held down (serial tool)
+static TouchAxes heldAxes = {0.0f, 0.0f};
+
+// The menu pauses the flight so settings can be changed safely, which means an
+// accidental tap must never leave the game looking frozen: close it again on
+// its own after this long without input.
+static const uint32_t kMenuIdleMs = 10000;
 
 //------------------------------------------------------------------------------
 static void read_input(bool crashed) {
@@ -99,33 +211,34 @@ static void read_input(bool crashed) {
     for (int i = 0; i != 4; ++i) raw[i] = sbus.ch[i];
   }
   if (rcValid) {
+    const float expo = kExpoLevels[settings.expo];
     channels[0] = -SbusMap(raw[0]) / 1024.0f;  // aileron
     channels[1] = SbusMap(raw[1]) / 1024.0f;   // elevator
     channels[3] = SbusMap(raw[2]) / 1024.0f;   // throttle
     channels[2] = SbusMap(raw[3]) / 1024.0f;   // rudder
     // Expo: finer near centre, full throw at the ends.
-    for (int i = 0; i != 4; ++i) channels[i] = StickExpo(channels[i]);
+    for (int i = 0; i != 4; ++i) channels[i] = StickExpo(channels[i], expo);
   }
 
-  touchActive = false;
-  if (touch.touched()) {
-    const TS_Point p = touch.getPoint();
-    int sx, sy;
-    touch_map(p.x, p.y, &sx, &sy);
-    if (crashed) {
-      launch();
-      return;
-    }
-    // Virtual stick: centre (86, 168), full deflection at 64 px.
-    // The dot follows the finger: up is positive.
-    touchStick.x = ClampToRange((168 - sy) / 64.0f, -1.0f, 1.0f);
-    touchStick.y = ClampToRange((sx - 86) / 64.0f, -1.0f, 1.0f);
-    touchActive = true;
+  touchActive = heldStick;
+  if (heldStick) {
+    touchStick = heldAxes;
     if (!rcValid) {
-      channels[0] = -touchStick.y;  // same sign as the RC mapping
-      channels[1] = touchStick.x;
+      channels[0] = touchStick.ail;
+      channels[1] = touchStick.ele;
     }
   }
+  const bool down = touch.touched();
+  // One action per finger down: holding must not cycle a menu row 20x a second.
+  static bool wasDown = false;
+  const bool fresh = down && !wasDown;
+  wasDown = down;
+  if (!down) return;
+
+  const TS_Point p = touch.getPoint();
+  int sx, sy;
+  touch_map(p.x, p.y, &sx, &sy);
+  touch_point(sx, sy, fresh, crashed);
 }
 
 //------------------------------------------------------------------------------
@@ -135,12 +248,39 @@ static void update_camera(float dt) {
 }
 
 //------------------------------------------------------------------------------
-static const uint16_t SKY_TOP = RGB565(38, 92, 176);
-static const uint16_t SKY_HORIZON = RGB565(176, 206, 232);
-// Distant ground fades to this, not to the sky: a grey-green haze that stays
-// clearly darker than the sky on the small panel.
-static const uint16_t GROUND_HAZE = RGB565(125, 140, 125);
+// Small wind vane at the top of the screen. The needle shows the air flow
+// relative to the view: the tail is where the wind comes from, the arrowhead
+// is where it is going. Flying along the ridge, a needle pointing across the
+// dial means the slope is not square to the wind.
+static void queue_wind_vane(Renderer& r, const Vec3& wind, const Camera& cam) {
+  const int cx = SCR_W / 2, cy = 25, radius = 15;
+  const uint16_t ringCol = RGB565(222, 234, 246);
+  const uint16_t needleCol = RGB565(255, 224, 90);
+  r.Ring(cx, cy, radius, ringCol);
 
+  char buf[24];
+  float sx, sy;
+  if (!WindVaneDir(wind, cam.forward, &sx, &sy)) {
+    r.Text(cx - 12, cy + radius + 2, "calm", ringCol, 1);
+    return;
+  }
+  const float speed = sqrtf(wind.x * wind.x + wind.y * wind.y);
+  const int rr = radius - 3;
+  const int tx = cx + (int)(sx * rr), ty = cy + (int)(sy * rr);
+  // The tail of the needle is the upwind side: where the wind comes from.
+  r.Line(cx - (int)(sx * rr), cy - (int)(sy * rr), tx, ty, needleCol, 2);
+  // Two barbs at the arrowhead, back along the flow, make it unambiguous.
+  const float c = cosf(0.6f), s = sinf(0.6f);
+  for (int k = -1; k <= 1; k += 2) {
+    const float bx = -sx * c - (-sy) * s * k;
+    const float by = -sx * s * k + (-sy) * c;
+    r.Line(tx, ty, tx + (int)(bx * 6.0f), ty + (int)(by * 6.0f), needleCol, 2);
+  }
+  snprintf(buf, sizeof buf, "%.0f m/s", speed);
+  r.Text(cx - (int)strlen(buf) * 3, cy + radius + 2, buf, ringCol, 1);
+}
+
+//------------------------------------------------------------------------------
 static void queue_hud(Renderer& r, float fps, float vario) {
   char buf[64];
   const uint16_t bg = TFT_BLACK;
@@ -166,7 +306,7 @@ static void queue_hud(Renderer& r, float fps, float vario) {
   if (touchActive) {
     r.Ring(86, 168, 40, TFT_DARKGREY);
     r.Ring(86, 168, 6, TFT_DARKGREY);
-    r.Dot(86 + (int)(touchStick.y * 40), 168 - (int)(touchStick.x * 40), 6, TFT_WHITE);
+    r.Dot(86 + (int)(touchStick.ail * 40), 168 - (int)(touchStick.ele * 40), 6, TFT_WHITE);
   }
 }
 
@@ -183,6 +323,22 @@ static void display_self_test() {
 }
 
 //------------------------------------------------------------------------------
+static const char* ResetReasonName(int r) {
+  switch (r) {
+    case 1: return "power-on";
+    case 3: return "software";
+    case 4: return "PANIC";
+    case 5: return "interrupt watchdog";
+    case 6: return "task watchdog";
+    case 7: return "watchdog";
+    case 8: return "brownout";
+    case 9: return "sdio";
+    case 12: return "deep sleep";
+    default: return "unknown";
+  }
+}
+
+//------------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -191,11 +347,18 @@ void setup() {
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
+  // Why did the last run end? A panic or watchdog here is the difference
+  // between a firmware fault and the glider hitting the hill.
+  const int rr = (int)esp_reset_reason();
+  Serial.printf("[boot] last reset %d (%s), stack free %u B\n", rr, ResetReasonName(rr),
+                (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
   tft.init();
   tft.setRotation(1);
   tft.invertDisplay(false);
-  tft.setSwapBytes(true);
+  // Pixels are byte-swapped by the band display, so TFT_eSPI must not do it
+  // again (see PushBand: this keeps the fast block push path).
+  tft.setSwapBytes(false);
 
   touchSpi.begin(TOUCH_SPI_SCLK, TOUCH_SPI_MISO, TOUCH_SPI_MOSI, TOUCH_SPI_CS);
   touch.begin(touchSpi);
@@ -205,25 +368,26 @@ void setup() {
   DsmBegin(PPM_RX_PIN);
 
   display = CreateTftBandDisplay(tft);
+  load_settings();
+  terrain.SetStyle(settings.scenery);
   init_world();
 
   camera.fovY = 0.9f;
   camera.nearZ = 0.3f;
   camera.farZ = 500.0f;
+  start_flight();
 
-  Vec3 site, uphill;
-  terrain.LaunchSite(&site, &uphill);
-  glider.Init(kWeasel, Vec3(site.x, site.y, site.z + 30.0f), Mat3());
-  launch();
-
-  Serial.printf("[sim] %s, mass %.3f kg, %d panels, heap %u\n", kWeasel.name, kWeasel.mass,
-                kWeasel.numPanels, ESP.getFreeHeap());
+  Serial.printf("[sim] %s %.3f kg, %d panels, scene %s %.0f m, heap %u\n",
+                PlaneDef(settings.plane).name, PlaneDef(settings.plane).mass,
+                PlaneDef(settings.plane).numPanels, Terrain::StyleAt(settings.scenery).name,
+                Terrain::StyleAt(settings.scenery).height, ESP.getFreeHeap());
 }
 
 //------------------------------------------------------------------------------
 void loop() {
   // Serial commands: D = dump one frame, R = relaunch, T = display self test,
-  // W = wireframe, G = per-cell checker debug.
+  // W = wireframe, G = per-cell checker debug, M = menu, P = next plane,
+  // 1/2/3 = scenery.
   static bool wireDebug = false;
   static bool checkerDebug = false;
   while (Serial.available() > 0) {
@@ -233,6 +397,36 @@ void loop() {
     if (c == 'T') display_self_test();
     if (c == 'W') wireDebug = !wireDebug;
     if (c == 'G') checkerDebug = !checkerDebug;
+    if (c == 'M') {
+      menu.Toggle();
+      lastTouchMs = millis();
+    }
+    if (c == 'S') {
+      // Synthetic finger: S <x> <y> in screen pixels, same path as a tap.
+      const int sx = Serial.parseInt();
+      const int sy = Serial.parseInt();
+      if (sx >= 0 && sx < SCR_W && sy >= 0 && sy < SCR_H) {
+        touch_point(sx, sy, true, glider.Crashed());
+        if (!menu.IsOpen()) {
+          heldStick = true;
+          heldAxes = touchStick;
+        }
+        Serial.printf("[touch] %d %d -> ail %.2f ele %.2f held %d\n", sx, sy, touchStick.ail,
+                      touchStick.ele, (int)heldStick);
+      }
+    }
+    if (c == 'X') {
+      heldStick = false;
+      Serial.printf("[touch] released\n");
+    }
+    if (c == 'P') {
+      settings.plane = (settings.plane + 1) % PlaneCount();
+      apply_settings(kMenuPlane);
+    }
+    if (c >= '1' && c <= '3') {
+      settings.scenery = c - '1';
+      apply_settings(kMenuScenery);
+    }
   }
 
   static uint32_t lastUs = micros();
@@ -240,28 +434,39 @@ void loop() {
   static float fps = 0, fpsAccum = 0;
   static uint32_t fpsFrames = 0;
   static float vario = 0;
+  static uint32_t buildUs = 0, flushUs = 0, timedFrames = 0;
+  static uint32_t rasterUs = 0, pushUs = 0;
 
   const uint32_t nowUs = micros();
-  float dt = (nowUs - lastUs) * 1e-6f;
+  const float realDt = (nowUs - lastUs) * 1e-6f;
   lastUs = nowUs;
-  dt = ClampToRange(dt, 0.0f, 0.05f);
+  float dt = ClampToRange(realDt, 0.0f, 0.05f);
 
   read_input(glider.Crashed());
   glider.SetControls(channels);
 
-  accum += dt;
-  int steps = 0;
-  while (accum >= PHYS_DT && steps < 10) {
-    glider.Update(PHYS_DT, world);
-    accum -= PHYS_DT;
-    ++steps;
+  // The menu pauses the flight: nothing crashes while a setting is being
+  // changed, which matters on a small resistive panel. It closes itself when
+  // the finger stops, so the game can never look frozen.
+  if (menu.IsOpen() && millis() - lastTouchMs > kMenuIdleMs) {
+    menu.Close();
+    Serial.println("[menu] closed after idle");
   }
-  if (steps == 0 && accum > PHYS_DT * 10) accum = 0;  // fell behind: drop time
+  if (!menu.IsOpen()) {
+    accum += dt;
+    int steps = 0;
+    while (accum >= PHYS_DT && steps < 10) {
+      glider.Update(PHYS_DT, world);
+      accum -= PHYS_DT;
+      ++steps;
+    }
+    if (steps == 0 && accum > PHYS_DT * 10) accum = 0;  // fell behind: drop time
 
-  vario = vario * 0.95f + glider.Body().vel.z * 0.05f;
-  update_camera(dt);
+    vario = vario * 0.95f + glider.Body().vel.z * 0.05f;
+    update_camera(dt);
+  }
 
-  fpsAccum += dt;
+  fpsAccum += realDt;
   fpsFrames++;
   if (fpsAccum > 0.5f) {
     fps = fpsFrames / fpsAccum;
@@ -269,16 +474,21 @@ void loop() {
     fpsFrames = 0;
   }
 
+  const TerrainStyle& style = terrain.Style();
+  const uint32_t tBuild = micros();
   renderer.Begin(camera, display);
-  renderer.SetSky(SKY_TOP, SKY_HORIZON);
-  renderer.SetGroundBackdrop(GROUND_HAZE);
+  renderer.SetSky(style.skyTop, style.skyHorizon);
+  renderer.SetGroundBackdrop(style.haze);
   renderer.SetWireframe(wireDebug);
-  terrain.Render(renderer, camera, GROUND_HAZE, checkerDebug);
+  terrain.Render(renderer, camera, style.haze, checkerDebug);
   DrawGliderShadow(renderer, glider, terrain);
-  DrawGlider(renderer, glider);
+  const PlaneStyle& plane = PlaneInfo(settings.plane);
+  DrawGlider(renderer, glider, plane.wing, plane.fuselage);
   queue_hud(renderer, fps, vario);
+  queue_wind_vane(renderer, world.wind, camera);
+  menu.Draw(renderer, settings);
 
-  bool showCrash = glider.Crashed();
+  bool showCrash = glider.Crashed() && !menu.IsOpen();
   if (showCrash) {
     // With no one at the screen (or a TX in hand) keep the demo flying.
     static uint32_t crashedSince = 0;
@@ -293,7 +503,14 @@ void loop() {
       renderer.Text((SCR_W - (int)strlen(msg) * 6) / 2, SCR_H / 2 - 5, msg, TFT_RED, 1);
     }
   }
+  const uint32_t tFlush = micros();
   renderer.Flush();
+  const uint32_t tEnd = micros();
+  buildUs += tFlush - tBuild;
+  flushUs += tEnd - tFlush;
+  rasterUs += renderer.RasterUs();
+  pushUs += renderer.PushUs();
+  ++timedFrames;
 
 #ifdef PICASIM_RELEASE
   // nothing
@@ -301,12 +518,18 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d\n",
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | build %.1f ms flush %.1f ms (raster %.1f push %.1f)\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
-                  ESP.getFreeHeap(), fps, inputName, (unsigned)dsm.frames,
+                  ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL), fps, inputName, (unsigned)dsm.frames,
                   (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
                   dsm.ch[3], renderer.NumTriangles(), renderer.ClippedTriangles(),
-                  renderer.DroppedTriangles(), renderer.NumVertices());
+                  renderer.DroppedTriangles(), renderer.NumVertices(),
+                  timedFrames ? buildUs / 1000.0f / timedFrames : 0.0f,
+                  timedFrames ? flushUs / 1000.0f / timedFrames : 0.0f,
+                  timedFrames ? rasterUs / 1000.0f / timedFrames : 0.0f,
+                  timedFrames ? pushUs / 1000.0f / timedFrames : 0.0f);
+    buildUs = flushUs = rasterUs = pushUs = 0;
+    timedFrames = 0;
   }
 #endif
 }

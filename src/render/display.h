@@ -8,8 +8,11 @@
 class BandDisplay {
  public:
   virtual ~BandDisplay() {}
-  // pixels is SCR_W wide, h rows of RGB565.
+  // pixels is SCR_W wide, h rows of RGB565. May start an asynchronous transfer.
   virtual void PushBand(int y, int h, const uint16_t* pixels) = 0;
+  // Blocks until every previously pushed band has been sent. Called before a
+  // band buffer is reused, so rasterising the next band overlaps the transfer.
+  virtual void Wait() {}
 };
 
 #endif

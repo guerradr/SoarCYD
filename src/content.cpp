@@ -1,0 +1,82 @@
+#include "content.h"
+
+#include "data/glider_data.h"
+#include "render/renderer.h"
+
+namespace {
+const PlaneStyle kPlanes[] = {
+    {"Weasel", 1.00f, 1.00f, 10.0f, RGB565(235, 235, 230), RGB565(150, 150, 155)},
+    // The heavy, long-span Ridge porpoises after a soft throw and needs 12 m/s
+    // or more on every site (measured sweep, 20 s, 6 m/s wind). 13 leaves margin.
+    {"Ridge", 1.60f, 1.90f, 13.0f, RGB565(250, 215, 70), RGB565(85, 85, 95)},
+    {"Micro", 0.62f, 0.55f, 9.0f, RGB565(120, 210, 255), RGB565(70, 80, 90)},
+};
+const int kPlaneCount = (int)(sizeof(kPlanes) / sizeof(kPlanes[0]));
+
+// The Weasel has 14 panels; 16 leaves room without wasting RAM on a full
+// 32-panel table for every variant.
+GPanelDef sPanels[kPlaneCount][16];
+GliderDef sDefs[kPlaneCount];
+bool sBuilt = false;
+
+// Inverse of a symmetric 3x3 given as xx, yy, zz, xy, xz, yz.
+void InvertInertia(const float in[6], float out[6]) {
+  const float a = in[0], d = in[1], f = in[2];
+  const float b = in[3], c = in[4], e = in[5];
+  const float det = a * (d * f - e * e) - b * (b * f - e * c) + c * (b * e - d * c);
+  if (fabsf(det) < 1e-9f) {
+    for (int i = 0; i != 6; ++i) out[i] = in[i];
+    return;
+  }
+  const float inv = 1.0f / det;
+  out[0] = (d * f - e * e) * inv;  // xx
+  out[1] = (a * f - c * c) * inv;  // yy
+  out[2] = (a * d - b * b) * inv;  // zz
+  out[3] = (c * e - b * f) * inv;  // xy
+  out[4] = (b * e - c * d) * inv;  // xz
+  out[5] = (b * c - a * e) * inv;  // yz
+}
+
+void Build() {
+  if (sBuilt) return;
+  sBuilt = true;
+  for (int i = 0; i != kPlaneCount; ++i) {
+    const PlaneStyle& ps = kPlanes[i];
+    sDefs[i] = kWeasel;
+    sDefs[i].name = ps.name;
+    if (i == 0) continue;  // reference glider: use the baked tables unchanged
+
+    const int n = kWeasel.numPanels;
+    for (int j = 0; j != n; ++j) {
+      sPanels[i][j] = kWeasel.panels[j];
+      GPanelDef& p = sPanels[i][j];
+      p.offset.t.y *= ps.spanScale;  // panels are laid out along the span
+      p.span *= ps.spanScale;
+      p.area *= ps.spanScale;        // chord unchanged, so area follows span
+      p.aspectRatio *= ps.spanScale;
+    }
+    sDefs[i].panels = sPanels[i];
+    sDefs[i].launchSpeed = ps.launchSpeed;
+    sDefs[i].mass = kWeasel.mass * ps.massScale;
+    // Inertia grows with mass and with the square of the span; recompute the
+    // inverse rather than scaling it (Init reads invInertia directly).
+    float inertia[6];
+    for (int k = 0; k != 6; ++k)
+      inertia[k] = kWeasel.inertia[k] * ps.massScale * ps.spanScale * ps.spanScale;
+    for (int k = 0; k != 6; ++k) sDefs[i].inertia[k] = inertia[k];
+    InvertInertia(inertia, sDefs[i].invInertia);
+  }
+}
+}  // namespace
+
+int PlaneCount() { return kPlaneCount; }
+
+const PlaneStyle& PlaneInfo(int index) {
+  Build();
+  return kPlanes[ClampToRange(index, 0, kPlaneCount - 1)];
+}
+
+const GliderDef& PlaneDef(int index) {
+  Build();
+  return sDefs[ClampToRange(index, 0, kPlaneCount - 1)];
+}

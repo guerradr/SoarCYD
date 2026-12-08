@@ -7,7 +7,8 @@
 
 class Terrain;
 
-void DrawGlider(Renderer& r, const Glider& g);
+void DrawGlider(Renderer& r, const Glider& g, uint16_t wingColour,
+                uint16_t fuselageColour);
 // A dark patch on the ground under the glider: a distance cue.
 void DrawGliderShadow(Renderer& r, const Glider& g, const Terrain& terrain);
 

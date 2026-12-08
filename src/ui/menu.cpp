@@ -1,0 +1,145 @@
+#include "menu.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "../content.h"
+#include "../terrain.h"
+
+const float kWindSpeeds[5] = {0.0f, 3.0f, 6.0f, 9.0f, 12.0f};
+const float kTurbulenceLevels[3] = {0.0f, 0.3f, 0.7f};
+const float kExpoLevels[3] = {0.0f, 0.35f, 0.6f};
+const char* const kTurbulenceNames[3] = {"Off", "Low", "High"};
+const char* const kExpoNames[3] = {"0 %", "35 %", "60 %"};
+
+namespace {
+const int kRowCount = 7;
+const int kPanelX = 46, kPanelY = 12, kPanelW = 228, kPanelH = 216;
+const int kRowX = 52, kRowY = 36, kRowW = 216, kRowH = 23, kRowStep = 26;
+const int kTextScale = 2;  // char cell 12x14
+const int kLabelX = 58, kValueRight = 262;
+
+// The button lives bottom-right, clear of the touch stick (centre 86,168,
+// radius 64, so it never reaches past x=150) and clear of the fps readout.
+// It used to sit bottom-left, inside the stick's own circle, so pushing the
+// stick down-left opened the menu and paused the flight - which read as a
+// frozen game.
+const int kBtnX = 212, kBtnW = 58, kBtnY = SCR_H - 16, kBtnH = 14;
+
+const uint16_t kPanelBg = RGB565(10, 14, 20);
+const uint16_t kRowBg = RGB565(28, 38, 48);
+const uint16_t kTitleCol = RGB565(120, 220, 140);
+const uint16_t kLabelCol = RGB565(225, 232, 240);
+const uint16_t kValueCol = RGB565(255, 214, 80);
+const uint16_t kHintCol = RGB565(150, 160, 170);
+
+void ValueText(char* buf, size_t n, char lead, const char* value) {
+  snprintf(buf, n, "%c%s", lead, value);
+}
+
+void RightText(Renderer& r, int y, const char* text, uint16_t colour) {
+  r.Text(kValueRight - (int)strlen(text) * 6 * kTextScale, y, text, colour, kTextScale);
+}
+}  // namespace
+
+//==============================================================================
+bool Menu::OnButton(int x, int y) {
+  return x >= kBtnX && x < kBtnX + kBtnW && y >= kBtnY && y < kBtnY + kBtnH;
+}
+
+//==============================================================================
+int Menu::Touch(int x, int y, Settings* s, bool* consumed) {
+  *consumed = false;
+  if (OnButton(x, y)) {
+    open_ = !open_;
+    *consumed = true;
+    return kMenuNone;
+  }
+  if (!open_) return kMenuNone;
+
+  *consumed = true;
+  if (x < kPanelX || x >= kPanelX + kPanelW || y < kPanelY || y >= kPanelY + kPanelH) {
+    open_ = false;  // tap outside the panel dismisses it
+    return kMenuNone;
+  }
+  if (y < kRowY) return kMenuNone;  // title strip
+
+  const int row = (y - kRowY) / kRowStep;
+  if (row < 0 || row >= kRowCount) return kMenuNone;
+
+  int action = kMenuNone;
+  const int r = kRowY + row * kRowStep;
+  (void)r;
+  switch (row) {
+    case 0:
+      s->plane = (s->plane + 1) % PlaneCount();
+      action = kMenuPlane;
+      break;
+    case 1:
+      s->scenery = (s->scenery + 1) % Terrain::kStyleCount;
+      action = kMenuScenery;
+      break;
+    case 2:
+      s->wind = (s->wind + 1) % 5;
+      action = kMenuWind;
+      break;
+    case 3:
+      s->turbulence = (s->turbulence + 1) % 3;
+      action = kMenuTurbulence;
+      break;
+    case 4:
+      s->expo = (s->expo + 1) % 3;
+      action = kMenuExpo;
+      break;
+    case 5:
+      *s = Settings();
+      action = kMenuReset | kMenuPlane | kMenuScenery | kMenuWind | kMenuTurbulence |
+               kMenuExpo;
+      break;
+    case 6:
+      open_ = false;
+      break;
+  }
+  return action;
+}
+
+//==============================================================================
+void Menu::Draw(Renderer& r, const Settings& s) const {
+  // The always-visible button.
+  const bool on = open_;
+  r.FillRect(kBtnX, kBtnY + 1, kBtnW, kBtnH - 2, RGB565(20, 28, 36));
+  r.Text(kBtnX + 4, kBtnY + 2, on ? "CLOSE" : "SETUP", on ? kValueCol : kLabelCol, 1);
+
+  if (!open_) return;
+
+  r.FillRect(kPanelX, kPanelY, kPanelW, kPanelH, kPanelBg);
+  for (int i = 0; i != kRowCount; ++i)
+    r.FillRect(kRowX, kRowY + i * kRowStep, kRowW, kRowH, kRowBg);
+
+  r.Text(kLabelX, kPanelY + 5, "SETTINGS", kTitleCol, kTextScale);
+
+  static const char* const kLabels[kRowCount] = {"PLANE", "SCENERY", "WIND",
+                                                 "TURBULENCE", "EXPO", "RESET",
+                                                 "RESUME"};
+  for (int i = 0; i != kRowCount; ++i)
+    r.Text(kLabelX, kRowY + i * kRowStep + 4, kLabels[i], kLabelCol, kTextScale);
+
+  char buf[32];
+  ValueText(buf, sizeof buf, '<', PlaneInfo(s.plane).name);
+  RightText(r, kRowY + 0 * kRowStep + 4, buf, kValueCol);
+
+  ValueText(buf, sizeof buf, '<', Terrain::StyleAt(s.scenery).name);
+  RightText(r, kRowY + 1 * kRowStep + 4, buf, kValueCol);
+
+  snprintf(buf, sizeof buf, "%.0f m/s", kWindSpeeds[s.wind]);
+  RightText(r, kRowY + 2 * kRowStep + 4, buf, kValueCol);
+
+  ValueText(buf, sizeof buf, '<', kTurbulenceNames[s.turbulence]);
+  RightText(r, kRowY + 3 * kRowStep + 4, buf, kValueCol);
+
+  ValueText(buf, sizeof buf, '<', kExpoNames[s.expo]);
+  RightText(r, kRowY + 4 * kRowStep + 4, buf, kValueCol);
+
+  RightText(r, kRowY + 5 * kRowStep + 4, "defaults", kHintCol);
+  RightText(r, kRowY + 6 * kRowStep + 4, "flying", kHintCol);
+}

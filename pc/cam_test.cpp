@@ -10,6 +10,7 @@
 
 #include "chase_cam.h"
 #include "sticks.h"
+#include "wind_vane.h"
 
 static int gFail = 0;
 static const float kDeg = 57.29578f;
@@ -145,6 +146,44 @@ int main() {
     printf("E1 expo: quarter stick %.0f%% of full, monotonic, odd, ends intact"
            "  %s\n", centre * 100.0f, e1 ? "PASS" : "FAIL");
     if (!e1) ++gFail;
+  }
+
+  // --- E2: touch stick axes -----------------------------------------------
+  {
+    // Radius 64, centre (86, 168): right and up must be positive, and the
+    // full-deflection limit must hold. v0.18 had the aileron inverted.
+    const TouchAxes right = TouchStickAxes(150, 168, 86, 168, 64.0f);
+    const TouchAxes left = TouchStickAxes(22, 168, 86, 168, 64.0f);
+    const TouchAxes up = TouchStickAxes(86, 104, 86, 168, 64.0f);
+    const TouchAxes down = TouchStickAxes(86, 232, 86, 168, 64.0f);
+    const TouchAxes far = TouchStickAxes(400, -400, 86, 168, 64.0f);
+    const bool e2 = right.ail > 0.99f && fabsf(right.ele) < 1e-6f &&
+                    left.ail < -0.99f && up.ele > 0.99f && down.ele < -0.99f &&
+                    fabsf(far.ail) <= 1.0f && fabsf(far.ele) <= 1.0f;
+    printf("E2 touch stick: right +%.2f ail, up +%.2f ele, clamped %.2f/%.2f  %s\n",
+           right.ail, up.ele, far.ail, far.ele, e2 ? "PASS" : "FAIL");
+    if (!e2) ++gFail;
+  }
+
+  // --- E3: wind vane projection -------------------------------------------
+  {
+    // Screen +x right, +y down. A northbound glider: headwind blows south
+    // (needle points down the dial, tail up where the wind comes from), a
+    // tailwind blows north (needle up), and an east wind from the left blows
+    // right (needle right).
+    const Vec3 north(0, 1, 0);
+    float sx, sy;
+    const bool head = WindVaneDir(Vec3(0, -6, 0), north, &sx, &sy);
+    const bool headDown = head && fabsf(sx) < 1e-4f && sy > 0.99f;
+    const bool tail = WindVaneDir(Vec3(0, 6, 0), north, &sx, &sy);
+    const bool tailUp = tail && fabsf(sx) < 1e-4f && sy < -0.99f;
+    const bool cross = WindVaneDir(Vec3(6, 0, 0), north, &sx, &sy);
+    const bool crossRight = cross && sx > 0.99f && fabsf(sy) < 1e-4f;
+    const bool calm = !WindVaneDir(Vec3(0, 0, 0), north, &sx, &sy);
+    const bool e3 = headDown && tailUp && crossRight && calm;
+    printf("E3 wind vane: headwind down, tailwind up, crosswind right, calm empty  %s\n",
+           e3 ? "PASS" : "FAIL");
+    if (!e3) ++gFail;
   }
 
   printf(gFail == 0 ? "OK: chase camera checks passed\n" : "FAILED %d check(s)\n",

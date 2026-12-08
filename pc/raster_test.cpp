@@ -71,7 +71,7 @@ double TriMargin(const SV& p, const Tri& t) {
 }
 
 void RenderScene(const Camera& cam, const Vec3* verts, int nVerts, const int (*tris)[3],
-                 int nTris) {
+                 int nTris, uint16_t colour = 0xF800 /* RGB565(255,0,0) */) {
   FrameDisplay display;
   Renderer r;
   r.Begin(cam, &display);
@@ -79,7 +79,24 @@ void RenderScene(const Camera& cam, const Vec3* verts, int nVerts, const int (*t
   int idx[64];
   for (int i = 0; i != nVerts; ++i) idx[i] = r.AddVertex(verts[i]);
   for (int t = 0; t != nTris; ++t)
-    r.AddTriangle(idx[tris[t][0]], idx[tris[t][1]], idx[tris[t][2]], RGB565(255, 0, 0));
+    r.AddTriangle(idx[tris[t][0]], idx[tris[t][1]], idx[tris[t][2]], colour);
+  r.Flush();
+}
+
+// Gouraud version: one colour per vertex, as the terrain uses.
+void RenderSceneSmooth(const Camera& cam, const Vec3* verts, int nVerts, const int (*tris)[3],
+                       int nTris, const uint16_t* vcol) {
+  FrameDisplay display;
+  Renderer r;
+  r.Begin(cam, &display);
+  r.SetSky(0, 0);
+  int idx[64];
+  for (int i = 0; i != nVerts; ++i) {
+    idx[i] = r.AddVertex(verts[i]);
+    r.SetVertexColour(idx[i], vcol[i]);
+  }
+  for (int t = 0; t != nTris; ++t)
+    r.AddTriangleSmooth(idx[tris[t][0]], idx[tris[t][1]], idx[tris[t][2]]);
   r.Flush();
 }
 
@@ -249,6 +266,55 @@ int main(int argc, char** argv) {
       ++ne;
     }
     CheckCase("T4 near-plane clip", e, ne);
+  }
+
+  // T5: saturated colours must clamp, never wrap. A channel interpolated one
+  // step past its maximum used to wrap to zero when the channel bits were
+  // masked, which turned the brightest snow magenta. Flat: every covered pixel
+  // must be exactly the colour. Smooth: every channel must stay within the
+  // range of the three vertex colours.
+  {
+    const Vec3 v[] = {Vec3(-200, -160, 40), Vec3(260, -40, 45), Vec3(-30, 190, 38)};
+    const int t[][3] = {{0, 1, 2}};
+
+    const uint16_t white = RGB565(255, 254, 255);  // r=31, g=63, b=31: all maxed
+    RenderScene(cam, v, 3, t, 1, white);
+    Tri e[1];
+    for (int k = 0; k != 3; ++k) e[0].v[k] = ProjectD(cam, v[k]);
+    int covered = 0, wrong = 0;
+    for (int y = 0; y != SCR_H; ++y) {
+      for (int x = 0; x != SCR_W; ++x) {
+        const SV p{((double)x) + 0.5, ((double)y) + 0.5};
+        if (TriMargin(p, e[0]) <= 1.0) continue;
+        ++covered;
+        if (gFrame[y * SCR_W + x] != white) ++wrong;
+      }
+    }
+    const bool flatOk = covered > 1000 && wrong == 0;
+    printf("%-28s %s  %d px covered, %d not the exact colour\n", "T5 flat saturated colour",
+           flatOk ? "PASS" : "FAIL", covered, wrong);
+    if (!flatOk) ++gFailures;
+
+    // Smooth: red-only, green-only and blue-only corners, all at maximum.
+    const uint16_t vcol[3] = {RGB565(255, 0, 0), RGB565(0, 255, 0), RGB565(0, 0, 255)};
+    RenderSceneSmooth(cam, v, 3, t, 1, vcol);
+    int outOfRange = 0, smoothCovered = 0;
+    for (int y = 0; y != SCR_H; ++y) {
+      for (int x = 0; x != SCR_W; ++x) {
+        const SV p{((double)x) + 0.5, ((double)y) + 0.5};
+        if (TriMargin(p, e[0]) <= 1.0) continue;
+        ++smoothCovered;
+        const uint16_t c = gFrame[y * SCR_W + x];
+        const int r = (c >> 11) & 0x1F, g = (c >> 5) & 0x3F, b = c & 0x1F;
+        // Between (31,0,0), (0,63,0) and (0,0,31) every channel alone can only
+        // reach its own maximum, so anything above it is a wrap.
+        if (r > 31 || g > 63 || b > 31) ++outOfRange;
+      }
+    }
+    const bool smoothOk = smoothCovered > 1000 && outOfRange == 0;
+    printf("%-28s %s  %d px, %d out of range\n", "T5b smooth saturated colours",
+           smoothOk ? "PASS" : "FAIL", smoothCovered, outOfRange);
+    if (!smoothOk) ++gFailures;
   }
 
   // Save the frame as PPM for the band-height comparison.

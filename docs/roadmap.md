@@ -32,7 +32,8 @@ First action for the build AI: copy this file into the project as
 | v0.15 | Column raycaster - solid but pixelated ground | v0.15-column-terrain |
 | v0.16 | Analytic synthetic hill, coarse Gouraud mesh, trees, heightmap deleted (+34 KB heap) | v0.16-synth-hill |
 | v0.17 | **ROOT CAUSE FIXED**: rasteriser x-step bug; measurement rig added | v0.17-rasterfix (ec54547) |
-| v0.18 | Polish pass (sun / camera / crash / expo / visuals) - **edits sit uncommitted in the working tree** | - |
+| v0.18 | Polish pass (sun / camera / crash / expo / visuals) | v0.18-polish (f280af4) |
+| v0.19 | Wind/rudder + launch fix, three gliders, three sites, touch settings menu, ~3x frame rate, "frozen game" fix, wind vane | v0.19-menu |
 
 Firmware metrics at v0.17 (verified live on the board): 20 fps, heap 283048,
 verts 311, tris ~370, `drop 0`, DSM2 satellite tracking the TX.
@@ -230,3 +231,91 @@ Problems found by measuring, and fixed (they would have shipped otherwise):
 
 Committed and tagged `v0.18-polish`. Still open, needs the TX and the panel:
 item 6 (aircraft visual tuning) and the rest of item 7 (physics feel).
+
+## 7. v0.19: content, menu, wind fix, frame rate - and the "freeze"
+
+The owner's five items are done, plus work found by measuring along the way.
+
+### 7.1 What the owner asked for
+
+| Item | Result |
+|---|---|
+| Wind only seemed to lift, never push sideways | Physics was already right (measured: 6 m/s crosswind carries the glider 218.6 m in 20 s, W2). The gap was launch speed (a 6 m/s throw stalls and crashes at 3.9 s) and no rudder/yaw authority on an elevon-only glider. Fixed with a bounded yaw-damper rate controller and a 10 m/s launch: rudder now gives +-33 deg (W5). |
+| Menus for scenery and plane | `src/ui/menu.{h,cpp}`: seven rows (plane, scenery, wind, turbulence, expo, reset, resume), drawn as renderer overlays so it composites with the 3D bands and never flickers. Settings persist in NVS (`Preferences`, namespace "picasim"). |
+| Menu settings | Same panel: wind 0/3/6/9/12 m/s, turbulence off/low/high, expo 0/35/60 %. Changing anything reapplies the wind and relaunches safely. |
+| FPS and scenery looks | Frame rate roughly tripled (see 7.2). Three `TerrainStyle` sites instead of one hill: Meadow, Alpine (snow peak, steeper, deeper blue sky), Coast (low, wide, more trees). |
+| Another plane to judge the visual | Three gliders derived from the baked Weasel by scaling span/mass and recomputing the inertia inverse, each with its own colour and launch speed: Weasel (white), Ridge (yellow, 1.6x span/1.9x mass, 13 m/s throw), Micro (light blue, small, 9 m/s). |
+
+### 7.2 Frame rate: the flush was the bottleneck
+
+Measured on the panel, per frame:
+
+| Build | build | flush | of which raster | of which push |
+|---|---|---|---|---|
+| v0.18 | 3.5 ms | 87 ms | - | - |
+| byte-swap once + block push | 3.6 ms | 72-84 ms | - | 37 ms |
+| + 3 rotating band buffers, DMA push overlapping the next raster | 3.6 ms | 21-47 ms | 16-43 ms | 2.6-4.3 ms (blocking) |
+| + exact per-row spans instead of a bounding-box test | 3.5 ms | 21-30 ms | 16-25 ms | 4.3 ms |
+
+The old path made TFT_eSPI byte-swap every pixel one 16-bit SPI register write at
+a time (6 ms a band). Now the band is swapped once in RAM, pushed as one DMA
+transfer, and the transfer of band N overlaps the rasterising of band N+1, which
+is why `push` measures ~4 ms instead of ~37. The rasteriser also solves each
+edge test for x per row (one span per scanline) instead of testing the whole
+bounding box, and steps the depth/colour interpolants incrementally.
+
+Net: 90 ms a frame became 22-30 ms near the hill, i.e. about 33-45 fps, and the
+`fps` meter itself was fixed (it clamped dt at 50 ms, so it could never report
+more than 20).
+
+### 7.3 The "the game now crashes" report
+
+Not reproducible as a reset: 150 s and 180 s soaks of the reported build (menu,
+plane, scenery, wind switching, frame dumps) produced no reboot, no panic and no
+watchdog line. What *was* reproducible is a frozen game:
+
+- The SETUP/MENU button used to be at the bottom-left, **inside the touch
+  stick's own circle**. A thumb pushing the stick down-left hit it, and the menu
+  pauses the flight by design - so the picture stopped updating and the game
+  looked crashed. Checked numerically: the old button sat 60 px from the stick
+  centre, well inside the 64 px stick throw (new test C7 sweeps the whole disc).
+- The button now sits bottom-right, clear of the stick and of the fps readout.
+- The menu also closes itself after 10 s without input, so it can never look
+  permanently frozen.
+
+Two more things were fixed because they would have looked like crashes:
+
+- My first fast-raster version masked the colour channels instead of clamping
+  them, so a channel one step past its maximum wrapped to zero: Alpine's
+  saturated snow rendered magenta. Now clamped and rounded (`T5`, `T5b`).
+- The board was booting with whatever plane/scene my own test probes had left in
+  NVS (it came up as Micro on Coast). Reset from the menu restores the defaults.
+
+Diagnostics added so the next report is actionable: the boot banner now prints
+`[boot] last reset <n> (<name>), stack free <n> B` (so a panic or watchdog is
+distinguishable from a bad landing) and the runtime line prints `stack`.
+
+### 7.4 Device evidence (all numeric, no eyeballing)
+
+`tools/device_check.ps1` (new) dumps one frame per site and verifies it:
+
+- Meadow / Alpine / Coast: sun core at row 19.8 in the sky, nested glow, ground
+  luminance decaying down the screen - `OK: device frame checks passed`.
+- Wind vane present on all three: 60 ring pixels on the r=15 circle, needle
+  span 23 px, `OK: wind vane present and sized as designed`.
+- Alpine contains 3035 near-white snow pixels (3.9 % of the panel).
+- Vane *direction* is proven on the host instead (`cam_test` E3: headwind points
+  down the dial, tailwind up, crosswind right, calm draws no needle), because a
+  frame dump cannot know the camera heading.
+- `tools/frame_dump.py` had a tool bug that made scenic dumps look catastrophically
+  colour-corrupted: after a pre-command it read the firmware's log lines as pixel
+  data, shifting every pixel by half a word. It now drains the buffer first.
+
+### 7.5 Touch stick
+
+The aileron axis was inverted on the panel (owner report). `TouchStickAxes()`
+in `src/sticks.h` now maps right = +aileron and up = +elevator, clamped to the
+stick radius; `cam_test` E2 pins all four directions. `S x y` / `X` on the
+serial console drive the same code path as a real finger, which is how the
+synthetic touch soak (menu taps, stick hold and drag) was run.
+

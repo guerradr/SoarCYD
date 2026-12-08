@@ -1,0 +1,192 @@
+// Content checks: the three selectable gliders fly, the three hills are valid
+// soaring sites, and the touch menu cycles and resets its settings.
+//   C1 every plane launches and flies 20 s on every scenery, states finite
+//   C2 the variants really differ (span, mass, roll inertia)
+//   C3 launch slope is steep enough for ridge lift on every site
+//   C4 sites differ in height and sky
+//   C5 the menu opens, cycles each row, wraps, and resets
+//   C6 a tap outside the closed menu is not consumed
+#include <math.h>
+#include <stdio.h>
+
+#include "../src/content.h"
+#include "../src/data/glider_data.h"
+#include "../src/sim/flight.h"
+#include "../src/terrain.h"
+#include "../src/ui/menu.h"
+
+static int gFail = 0;
+
+static void Check(const char* name, bool ok, const char* detail) {
+  printf("%-52s %s  %s\n", name, ok ? "PASS" : "FAIL", detail);
+  if (!ok) ++gFail;
+}
+
+struct FlightResult {
+  bool crashed;
+  float seconds;
+  float speed;
+  float maxYawRate;
+  bool finite;
+};
+
+static FlightResult Fly(int plane, int scenery) {
+  Terrain terrain;
+  terrain.SetStyle(scenery);
+  World world;
+  world.terrain = &terrain;
+  world.turbulence = 0.3f;
+  Vec3 site, uphill;
+  terrain.LaunchSite(&site, &uphill);
+  world.wind = uphill * 6.0f;
+  const Vec3 p(site.x, site.y, site.z + 25.0f);
+  const Vec3 contour(-uphill.y, uphill.x, 0);
+  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+
+  Glider glider;
+  glider.Init(PlaneDef(plane), p, rot);
+  glider.SetYawDamper(1.0f);
+  float ch[10] = {0};
+  glider.SetControls(ch);
+  glider.Relaunch(p, rot, PlaneInfo(plane).launchSpeed);
+
+  FlightResult r;
+  r.crashed = false;
+  r.seconds = 20.0f;
+  r.maxYawRate = 0.0f;
+  const float dt = 1.0f / 200.0f;
+  for (int i = 1; i <= 200 * 20; ++i) {
+    glider.Update(dt, world);
+    const RigidBody& b = glider.Body();
+    r.maxYawRate = Maximum(r.maxYawRate, fabsf(b.angVel.z));
+    if (glider.Crashed()) {
+      r.crashed = true;
+      r.seconds = i * dt;
+      break;
+    }
+  }
+  const RigidBody& b = glider.Body();
+  r.speed = glider.Speed();
+  r.finite = isfinite(b.pos.x) && isfinite(b.pos.y) && isfinite(b.pos.z) &&
+             isfinite(b.vel.x) && isfinite(b.vel.y) && isfinite(b.vel.z) &&
+             isfinite(b.angVel.x) && isfinite(b.angVel.y) && isfinite(b.angVel.z);
+  return r;
+}
+
+int main() {
+  // C1: fly every plane on every site.
+  char buf[160];
+  bool allFly = true, allFinite = true;
+  for (int p = 0; p != PlaneCount(); ++p) {
+    for (int s = 0; s != Terrain::kStyleCount; ++s) {
+      const FlightResult r = Fly(p, s);
+      if (r.crashed || r.speed < 6.0f || r.speed > 35.0f) {
+        allFly = false;
+        printf("  %-7s on %-7s crashed at %.1f s, speed %.1f\n", PlaneInfo(p).name,
+               Terrain::StyleAt(s).name, r.seconds, r.speed);
+      }
+      if (!r.finite) allFinite = false;
+    }
+  }
+  Check("C1 every plane flies on every scenery", allFly, allFly ? "9 combinations" : "see above");
+  Check("C1b all states finite", allFinite, "");
+
+  // C2: variants differ where it matters.
+  const GliderDef& base = PlaneDef(0);
+  const GliderDef& ridge = PlaneDef(1);
+  const GliderDef& micro = PlaneDef(2);
+  snprintf(buf, sizeof buf, "mass %.2f/%.2f/%.2f kg, span x%.2f/x%.2f",
+           base.mass, ridge.mass, micro.mass, ridge.panels[1].span / base.panels[1].span,
+           micro.panels[1].span / base.panels[1].span);
+  Check("C2 wings and mass really differ",
+        ridge.mass > base.mass * 1.5f && micro.mass < base.mass * 0.7f &&
+            ridge.panels[1].span > base.panels[1].span * 1.4f &&
+            micro.panels[1].span < base.panels[1].span * 0.75f,
+        buf);
+
+  // C3: every site has a slope steep enough to soar.
+  bool steep = true;
+  for (int s = 0; s != Terrain::kStyleCount; ++s) {
+    Terrain t;
+    t.SetStyle(s);
+    Vec3 site, uphill;
+    t.LaunchSite(&site, &uphill);
+    float gx, gy;
+    t.Gradient(site.x, site.y, &gx, &gy);
+    const float slope = atan2f(sqrtf(gx * gx + gy * gy), 1.0f) * 57.2958f;
+    if (site.z < 20.0f || slope < 25.0f) steep = false;
+    printf("  %-7s launch %.1f m high, slope %.1f deg\n", Terrain::StyleAt(s).name, site.z,
+           slope);
+  }
+  Check("C3 every site is a steep, usable slope", steep, "");
+
+  // C4: sites are visibly different.
+  Terrain a, b, c;
+  a.SetStyle(0);
+  b.SetStyle(1);
+  c.SetStyle(2);
+  snprintf(buf, sizeof buf, "summit %.0f / %.0f / %.0f m", Terrain::StyleAt(0).height,
+           Terrain::StyleAt(1).height, Terrain::StyleAt(2).height);
+  Check("C4 sites differ in height and sky",
+        b.Style().height > a.Style().height * 1.3f &&
+            c.Style().height < a.Style().height * 0.8f &&
+            b.Style().skyTop != c.Style().skyTop,
+        buf);
+
+  // C5: menu cycles and resets.
+  Menu menu;
+  Settings s;
+  bool consumed = false;
+  menu.Touch(240, 231, &s, &consumed);  // the SETUP/CLOSE button (bottom-right)
+  const bool opened = menu.IsOpen() && consumed;
+  int action = menu.Touch(150, 36 + 10, &s, &consumed);  // PLANE row
+  const bool planeCycled = (action & kMenuPlane) != 0 && s.plane == 1;
+  menu.Touch(150, 36 + 26 + 10, &s, &consumed);  // SCENERY
+  menu.Touch(150, 36 + 2 * 26 + 10, &s, &consumed);
+  menu.Touch(150, 36 + 3 * 26 + 10, &s, &consumed);
+  menu.Touch(150, 36 + 4 * 26 + 10, &s, &consumed);
+  const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
+  action = menu.Touch(150, 36 + 5 * 26 + 10, &s, &consumed);  // RESET
+  const bool reset = s.plane == 0 && s.scenery == 0 && s.wind == 2 && s.turbulence == 1 &&
+                     s.expo == 1 && (action & kMenuReset);
+  menu.Touch(150, 36 + 6 * 26 + 10, &s, &consumed);  // RESUME
+  const bool closed = !menu.IsOpen();
+  // Wrapping: plane 0 -> 1 -> 2 -> 0.
+  menu.SetOpen(true);
+  s.plane = 0;
+  menu.Touch(150, 36 + 10, &s, &consumed);
+  menu.Touch(150, 36 + 10, &s, &consumed);
+  menu.Touch(150, 36 + 10, &s, &consumed);
+  const bool wrapped = s.plane == 0;
+  snprintf(buf, sizeof buf, "open %d, cycle %d, all %d, reset %d, close %d, wrap %d", opened,
+           planeCycled, allCycled, reset, closed, wrapped);
+  Check("C5 menu opens, cycles, resets, closes, wraps",
+        opened && planeCycled && allCycled && reset && closed && wrapped, buf);
+
+  // C6: a tap on the stick area while the menu is closed is not consumed.
+  Menu closedMenu;
+  Settings s2;
+  const int a2 = closedMenu.Touch(86, 168, &s2, &consumed);
+  Check("C6 stick taps are not eaten by a closed menu",
+        !consumed && a2 == kMenuNone && !closedMenu.IsOpen(), "");
+
+  // C7: the SETUP button must be out of the stick's reach. The stick is
+  // centred at (86, 168) with a 64 px throw; sweeping every point of that
+  // disc (and a margin for fat fingers) must never toggle the menu, because
+  // an accidental open pauses the flight and looks like a frozen game.
+  {
+    int hits = 0;
+    for (int y = 168 - 64; y <= 168 + 64; ++y) {
+      for (int x = 86 - 64; x <= 86 + 64; ++x) {
+        const int dx = x - 86, dy = y - 168;
+        if (dx * dx + dy * dy <= (64 + 12) * (64 + 12) && Menu::OnButton(x, y)) ++hits;
+      }
+    }
+    const bool c7 = hits == 0 && Menu::OnButton(240, 231) && !Menu::OnButton(2, 232);
+    snprintf(buf, sizeof buf, "%d stick-circle hits on the button", hits);
+    Check("C7 SETUP button clear of the touch stick", c7, buf);
+  }
+
+  printf(gFail == 0 ? "OK: content checks passed\n" : "FAILED %d check(s)\n", gFail);
+  return gFail == 0 ? 0 : 1;
+}

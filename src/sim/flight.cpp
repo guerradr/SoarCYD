@@ -260,6 +260,33 @@ void Glider::Update(float dt, const World& world) {
     // Gravity.
     body_.ApplyForceAt(Vec3(0, 0, -9.81f * body_.mass), body_.pos);
 
+    // Yaw damper / virtual rudder. A crosswind turns an undamped model instead
+    // of pushing it sideways; this cancels the sideslip that causes that turn
+    // and gives the rudder stick (channel 2) real authority. The moments are
+    // scaled by dynamic pressure and the wing's area*span, so the behaviour is
+    // the same at any airspeed.
+    if (yawDamper_ > 0.0f || channels_[2] != 0.0f) {
+      const Vec3 airVel = body_.vel - world.WindAt(body_.pos);
+      const float airspeed = airVel.Length();
+      if (airspeed > 2.0f) {
+        const Vec3 vb = body_.rot.Transposed().RotateVec(airVel);
+        const float beta = atan2f(vb.y, vb.x);  // sideslip, 0 in a straight glide
+        const float q = 0.5f * world.AirDensity(body_.pos) * airspeed * airspeed;
+        float arm = 0.0f;
+        for (int i = 0; i != def_->numPanels; ++i)
+          arm += def_->panels[i].area * def_->panels[i].span;
+        const float scale = q * arm;
+        // Bounded rate controller: ask for a yaw rate that cancels the sideslip
+        // (capped, so a gust cannot saturate it), then drive the actual rate
+        // towards it. A raw torque feedback diverges here.
+        const float b = ClampToRange(beta, -0.35f, 0.35f);
+        const float targetRate = -yawDamper_ * 3.0f * b;
+        const float err = ClampToRange(targetRate - body_.angVel.z, -5.0f, 5.0f);
+        const float torque = 0.010f * err * scale - channels_[2] * 0.050f * scale;
+        body_.ApplyTorque(Vec3(0, 0, ClampToRange(torque, -scale, scale)));
+      }
+    }
+
     body_.Step(dt);
 
     // Ground contact: check the wing tips as well as the CG - the glider is

@@ -266,3 +266,40 @@ Numeric evidence (all in `check_fast.ps1`, no eyeballing):
   0.19 m ABOVE the surface and 0.00 m penetration at any time.
 - Device `pc/device_v018_final.png`: core row 19.7, glow 285/74/46, luminance
   profile 122 -> 89 -> 68 -> 84 -> 57 -> 55, 20 fps, `drop 0`, heap 283016.
+
+## 13. v0.19: content, menu, wind, frame rate, and the frozen-game report
+
+The owner reported five things and then "the game now crashes". Details are in
+`docs/roadmap.md` section 7; the short version:
+
+- **Wind**: the model was right; the launch was wrong. 6 m/s throw stalled and
+  crashed at 3.9 s. Now a per-glider 10-13 m/s throw plus a bounded yaw-damper
+  rate controller (the baked Weasel is elevon-only), so the rudder stick has
+  +-33 deg of authority and a crosswind really carries the glider sideways
+  (218.6 m in 20 s, test W2).
+- **Content**: three gliders (Weasel / Ridge / Micro) and three sites (Meadow /
+  Alpine / Coast), selectable in a touch menu. The variants are derived from the
+  baked Weasel at startup by scaling span and mass and recomputing the inertia
+  inverse, so there is still only one copy of the aerofoil tables in flash.
+- **Frame rate**: 90 ms a frame became 22-30 ms near the hill. The flush was
+  dominated by TFT_eSPI byte-swapping every pixel one SPI word at a time; bands
+  are now swapped once in RAM, pushed by DMA, and the transfer overlaps the next
+  band's rasterisation. The rasteriser also resolves an exact span per scanline
+  instead of testing the whole bounding box, and steps its interpolants.
+- **"Crashes"**: not a reset. 150 s and 180 s soaks of that exact build showed no
+  reboot, panic or watchdog. The reproducible fault was a *freeze*: the SETUP
+  button sat inside the touch stick's circle, so pushing the stick down-left
+  opened the menu, and the menu pauses the flight. The button moved to the
+  bottom-right, the menu now auto-closes after 10 s idle, and the new C7 test
+  sweeps the whole stick disc to prove the button is unreachable from it.
+- **Two bugs found while verifying** (both would have looked like corruption):
+  masking instead of clamping a colour channel wrapped saturated snow to magenta
+  (new tests T5/T5b), and `tools/frame_dump.py` read the firmware's log lines as
+  pixel data after a pre-command, shifting every pixel by half a word.
+- **New diagnostics**: `[boot] last reset <n> (<name>), stack free <n> B` and a
+  `stack` field on the runtime line, so a panic/watchdog is distinguishable from
+  a bad landing without a debugger.
+- **Device evidence**: `tools/device_check.ps1` dumps one frame per site and
+  verifies sun row/glow/ground gradient (`frame_verify.py`) plus the wind vane
+  dial and needle (`vane_verify.py`), all three sites pass.
+

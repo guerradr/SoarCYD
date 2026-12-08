@@ -5,16 +5,12 @@
 #include "render/renderer.h"
 
 namespace {
-// --- The hill -------------------------------------------------------------
-// An elongated Gaussian ridge: steep windward face in x (max slope ~39
-// degrees), long ridge in y so it can be soared along. In metres.
-const float kHillHeight = 70.0f;
-const float kScaleX = 75.0f;
-const float kScaleY = 350.0f;
-
-// The mesh: big smooth facets over the hill, nothing near the pixel scale.
-const int kMeshSide = 13;
-const float kMeshStep = 30.0f;
+// --- The hills ------------------------------------------------------------
+// Every site is an elongated Gaussian ridge: a steep windward face in x (35 to
+// 49 degrees depending on the site), a long ridge in y so it can be soared
+// along. In metres. Alpine is tall with snow, Coastal is low and wide with
+// plenty of trees. The launch code finds the steepest point, so each one works
+// as-is.
 
 const Vec3 kLight = Vec3(0.5f, -0.3f, 0.8f).Normalised();
 // Where the sun is DRAWN. The chase camera looks 15 degrees down through a 51
@@ -22,19 +18,58 @@ const Vec3 kLight = Vec3(0.5f, -0.3f, 0.8f).Normalised();
 // a physically high sun would never be on screen. This is a low morning sun,
 // offset from the shading light (kLight) so it stays in frame at launch.
 const Vec3 kSunDir = Vec3(0.17235f, 0.97747f, 0.12187f);  // azimuth 80, elevation 7
-const uint16_t kValley = RGB565(95, 135, 65);
-const uint16_t kRidge = RGB565(32, 72, 36);
-const uint16_t kTree = RGB565(22, 48, 22);
 
-inline float HillHeight(float x, float y) {
-  return kHillHeight *
-         expf(-(x * x / (kScaleX * kScaleX) + y * y / (kScaleY * kScaleY)));
+// The mesh: big smooth facets over the hill, nothing near the pixel scale.
+const int kMeshSide = 13;
+
+// Trees as fixed landmarks: they give speed and height cues against an
+// otherwise smooth slope.
+struct TreeSet {
+  const float (*pos)[2];
+  int count;
+  float height;
+};
+
+const float kMeadowTrees[][2] = {{90, -140}, {70, -60}, {105, 20},
+                                 {80, 100},  {120, 150}, {60, 170}};
+const float kAlpineTrees[][2] = {{52, -180}, {44, -90}, {70, -10},
+                                 {56, 70},   {84, 150}, {40, 210}};
+const float kCoastTrees[][2] = {{110, -120}, {86, -40}, {120, 40}, {96, 110},
+                                {130, 160},  {70, 40},  {105, -160}};
+
+static const TerrainStyle kStyles[3] = {
+    // name       h    scaleX scaleY step  valley              ridge
+    //                                                          tree                peak
+    {"Meadow", 70.0f, 75.0f, 350.0f, 30.0f,
+     RGB565(95, 135, 65), RGB565(32, 72, 36), RGB565(22, 48, 22),
+     RGB565(32, 72, 36), 1.01f,
+     RGB565(38, 92, 176), RGB565(176, 206, 232), RGB565(125, 140, 125)},
+
+    {"Alpine", 100.0f, 75.0f, 420.0f, 40.0f,
+     RGB565(84, 124, 72), RGB565(46, 70, 52), RGB565(18, 44, 26),
+     RGB565(232, 238, 245), 0.70f,
+     RGB565(26, 72, 158), RGB565(168, 202, 234), RGB565(132, 148, 150)},
+
+    {"Coast", 48.0f, 82.0f, 260.0f, 26.0f,
+     RGB565(122, 148, 86), RGB565(78, 112, 58), RGB565(26, 52, 28),
+     RGB565(78, 112, 58), 1.01f,
+     RGB565(58, 116, 190), RGB565(196, 220, 238), RGB565(150, 160, 150)},
+};
+
+static const TreeSet kTreeSets[3] = {
+    {kMeadowTrees, 6, 9.0f},
+    {kAlpineTrees, 6, 12.0f},
+    {kCoastTrees, 7, 7.0f},
+};
+
+inline float RidgeHeight(const TerrainStyle& s, float x, float y) {
+  return s.height * expf(-(x * x / (s.scaleX * s.scaleX) + y * y / (s.scaleY * s.scaleY)));
 }
 
-inline void HillGradient(float x, float y, float* gx, float* gy) {
-  const float h = HillHeight(x, y);
-  *gx = h * (-2.0f * x / (kScaleX * kScaleX));
-  *gy = h * (-2.0f * y / (kScaleY * kScaleY));
+inline void RidgeGradient(const TerrainStyle& s, float x, float y, float* gx, float* gy) {
+  const float h = RidgeHeight(s, x, y);
+  *gx = h * (-2.0f * x / (s.scaleX * s.scaleX));
+  *gy = h * (-2.0f * y / (s.scaleY * s.scaleY));
 }
 
 inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
@@ -86,19 +121,25 @@ void DrawSun(Renderer& r, const Camera& cam) {
 }
 
 // Colours one mesh vertex from the analytic surface and adds it.
-int AddHillVertex(Renderer& r, const Camera& cam, uint16_t fogColour, float x, float y) {
-  const float h = HillHeight(x, y);
+int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st,
+                  uint16_t fogColour, float x, float y) {
+  const float h = RidgeHeight(st, x, y);
   float gx, gy;
-  HillGradient(x, y, &gx, &gy);
+  RidgeGradient(st, x, y, &gx, &gy);
   const Vec3 n = Vec3(-gx, -gy, 1.0f).Normalised();
   const int vi = r.AddVertex(Vec3(x, y, h));
 
-  uint16_t base = Mix565(kValley, kRidge, ClampToRange(h / kHillHeight, 0.0f, 1.0f));
+  const float t = ClampToRange(h / st.height, 0.0f, 1.0f);
+  uint16_t base = Mix565(st.valley, st.ridge, t);
+  if (st.peakStart < 1.0f) {
+    const float snow = ClampToRange((t - st.peakStart) / (1.0f - st.peakStart), 0.0f, 1.0f);
+    base = Mix565(base, st.peak, snow);
+  }
   base = ScaleColour(base, 0.35f + 0.85f * Maximum(0.0f, n.Dot(kLight)));
   const float dist = (Vec3(x, y, h) - cam.pos).Length();
   float fog = ClampToRange((dist - 40.0f) / 160.0f, 0.0f, 0.6f);
   // Fade the outermost ring into the haze so the mesh boundary is invisible.
-  const float edgeT = Maximum(fabsf(x), fabsf(y)) / (0.5f * (kMeshSide - 1) * kMeshStep);
+  const float edgeT = Maximum(fabsf(x), fabsf(y)) / (0.5f * (kMeshSide - 1) * st.meshStep);
   fog = Maximum(fog, ClampToRange((edgeT - 0.85f) / 0.15f, 0.0f, 1.0f));
   r.SetVertexColour(vi, Mix565(base, fogColour, fog));
   return vi;
@@ -106,35 +147,46 @@ int AddHillVertex(Renderer& r, const Camera& cam, uint16_t fogColour, float x, f
 }  // namespace
 
 //==============================================================================
-float Terrain::Height(float x, float y) const { return HillHeight(x, y); }
+const TerrainStyle& Terrain::StyleAt(int index) {
+  return kStyles[ClampToRange(index, 0, kStyleCount - 1)];
+}
+
+void Terrain::SetStyle(int index) {
+  style_ = ClampToRange(index, 0, kStyleCount - 1);
+}
+
+//==============================================================================
+float Terrain::Height(float x, float y) const { return RidgeHeight(Style(), x, y); }
 
 //==============================================================================
 void Terrain::Gradient(float x, float y, float* gx, float* gy) const {
-  HillGradient(x, y, gx, gy);
+  RidgeGradient(Style(), x, y, gx, gy);
 }
 
 //==============================================================================
 void Terrain::LaunchSite(Vec3* pos, Vec3* uphill) const {
+  const TerrainStyle& st = Style();
   // Steepest point of the windward face: x = scale/sqrt(2), on the ridge line.
-  const float x = kScaleX * 0.70710678f;
+  const float x = st.scaleX * 0.70710678f;
   pos->x = x;
   pos->y = 0.0f;
-  pos->z = HillHeight(x, 0.0f);
+  pos->z = RidgeHeight(st, x, 0.0f);
   float gx, gy;
-  HillGradient(x, 0.0f, &gx, &gy);
+  RidgeGradient(st, x, 0.0f, &gx, &gy);
   *uphill = Vec3(-gx, -gy, 0.0f).Normalised();
 }
 
 //==============================================================================
 void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
                      bool checkerDebug) const {
+  const TerrainStyle& st = Style();
   static int16_t idx[kMeshSide * kMeshSide];
-  const float x0 = -0.5f * (kMeshSide - 1) * kMeshStep;
+  const float x0 = -0.5f * (kMeshSide - 1) * st.meshStep;
   const float y0 = x0;
   for (int j = 0; j != kMeshSide; ++j) {
     for (int i = 0; i != kMeshSide; ++i) {
       idx[j * kMeshSide + i] = (int16_t)AddHillVertex(
-          r, cam, fogColour, x0 + i * kMeshStep, y0 + j * kMeshStep);
+          r, cam, st, fogColour, x0 + i * st.meshStep, y0 + j * st.meshStep);
     }
   }
 
@@ -156,19 +208,16 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
     }
   }
 
-  // A few trees as upright billboards: fixed landmarks give speed and height
-  // cues against an otherwise smooth slope.
-  static const float kTrees[][2] = {{90, -140}, {70, -60}, {105, 20},
-                                    {80, 100},  {120, 150}, {60, 170}};
+  const TreeSet& trees = kTreeSets[style_];
   const Vec3 right = Vec3(cam.view.r0.x, cam.view.r0.y, 0.0f).Normalised();
-  for (int k = 0; k != 6; ++k) {
-    const float tx = kTrees[k][0], ty = kTrees[k][1];
-    const float th = HillHeight(tx, ty);
-    const float w = 2.5f, ht = 9.0f;
+  for (int k = 0; k != trees.count; ++k) {
+    const float tx = trees.pos[k][0], ty = trees.pos[k][1];
+    const float th = RidgeHeight(st, tx, ty);
+    const float w = 2.5f;
     const int i0 = r.AddVertex(Vec3(tx - right.x * w, ty - right.y * w, th));
     const int i1 = r.AddVertex(Vec3(tx + right.x * w, ty + right.y * w, th));
-    const int i2 = r.AddVertex(Vec3(tx, ty, th + ht));
-    r.AddTriangle(i0, i1, i2, kTree);
+    const int i2 = r.AddVertex(Vec3(tx, ty, th + trees.height));
+    r.AddTriangle(i0, i1, i2, st.tree);
   }
 
   DrawSun(r, cam);

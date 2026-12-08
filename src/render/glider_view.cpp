@@ -23,22 +23,22 @@ void AddSlab(Renderer& r, const Transform& tm, const Vec3& half, uint16_t colour
 }  // namespace
 
 // Draws the actual physics panels: each wing section as a thin slab.
-void DrawGlider(Renderer& r, const Glider& g) {
+void DrawGlider(Renderer& r, const Glider& g, uint16_t wingColour,
+                uint16_t fuselageColour) {
   for (int i = 0; i != g.NumPanels(); ++i) {
     const GPanelDef& p = g.Def().panels[i];
     const Transform& tm = g.Panel(i).tm;
-    const uint16_t colour = RGB565(235, 235, 230);
     // The panel origin is the centre of the chord at one end of the span, so
     // shift by half a span before drawing. The visual thickness is
     // exaggerated: a real wing is too thin to see.
     const Transform shift(Mat3(), Vec3(0, p.span * 0.5f, 0));
     const float thickness = Maximum(0.02f, p.chord * 0.16f);
-    AddSlab(r, shift * tm, Vec3(p.chord * 0.5f, p.span * 0.5f, thickness), colour);
+    AddSlab(r, shift * tm, Vec3(p.chord * 0.5f, p.span * 0.5f, thickness), wingColour);
   }
   for (int i = 0; i != g.Def().numFuselages; ++i) {
     const GFuselageDef& f = g.Def().fuselages[i];
     const Transform tm = f.tm * g.Body().TM();
-    AddSlab(r, tm, f.extents * 0.5f, RGB565(150, 150, 155));
+    AddSlab(r, tm, f.extents * 0.5f, fuselageColour);
   }
 }
 

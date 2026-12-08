@@ -19,6 +19,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "camera test build failed" }
     & ./pc/cam_test.exe
     if ($LASTEXITCODE -ne 0) { throw "chase camera check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/wind_test.cpp src/sim/flight.cpp src/terrain.cpp src/render/renderer.cpp -o pc/wind_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "wind test build failed" }
+    & ./pc/wind_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "wind/launch check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/content_test.cpp src/content.cpp src/ui/menu.cpp src/sim/flight.cpp src/terrain.cpp src/render/renderer.cpp -o pc/content_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "content test build failed" }
+    & ./pc/content_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "plane/scenery/menu check failed" }
 }
 finally {
     Pop-Location

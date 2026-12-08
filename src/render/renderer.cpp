@@ -2,9 +2,17 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "font5x7.h"
+
+#if defined(ARDUINO)
+#include <Arduino.h>
+static inline uint32_t FlushNowUs() { return micros(); }
+#else
+static inline uint32_t FlushNowUs() { return 0; }
+#endif
 
 namespace {
 inline float FocalLength(const Camera& cam) {
@@ -187,7 +195,8 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
   if (x1 > SCR_W - 1) x1 = SCR_W - 1;
   if (y0 > y1 || x0 > x1) return;
 
-  // Edge functions E(p) = (b-a) x (p-a); each is proportional to the opposite vertex's weight.
+  // Edge functions E(p) = (b-a) x (p-a); each is proportional to the opposite vertex's
+  // weight.
   const float e0dx = b.x - a.x, e0dy = b.y - a.y;
   const float e1dx = c.x - b.x, e1dy = c.y - b.y;
   const float e2dx = a.x - c.x, e2dy = a.y - c.y;
@@ -201,6 +210,11 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
   const float eps0 = 0.05f / l0, eps1 = 0.05f / l1, eps2 = 0.05f / l2;
   // Wireframe mode draws only pixels within ~1.2 px of an edge.
   const bool wire = wireframe_;
+  // The edge tests are solved for x per row instead of being evaluated per
+  // pixel: each test is linear in x, so their intersection is one span. This
+  // was the rasteriser's hot spot, because a large terrain triangle used to
+  // test every pixel of its bounding box.
+  const float sgn = area > 0.0f ? 1.0f : -1.0f;
 
   for (int y = y0; y <= y1; ++y) {
     const float py = (float)y + 0.5f;
@@ -209,37 +223,90 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
     float w1 = e1dx * (py - b.y) - e1dy * (px - b.x);
     float w2 = e2dx * (py - c.y) - e2dy * (px - c.x);
 
-    const int row = (y - bandY) * SCR_W;
-    uint16_t* col = colourBuf + row;
-    uint16_t* dep = depthBuf + row;
-    for (int x = x0; x <= x1; ++x) {
-      if ((w0 >= -eps0 && w1 >= -eps1 && w2 >= -eps2) ||
-          (w0 <= eps0 && w1 <= eps1 && w2 <= eps2)) {
+    // Intersect the three half-lines w >= -eps (after flipping by the winding).
+    float lo = (float)x0, hi = (float)x1;
+    bool row = true;
+    {
+      const float w[3] = {w0, w1, w2};
+      const float edy[3] = {e0dy, e1dy, e2dy};
+      const float eps[3] = {eps0, eps1, eps2};
+      for (int e = 0; e != 3; ++e) {
+        const float A = sgn * w[e];
+        const float B = -sgn * edy[e];
+        if (fabsf(B) < 1e-6f) {
+          if (A < -eps[e]) row = false;
+          continue;
+        }
+        const float bound = (float)x0 + (-eps[e] - A) / B;
+        if (B > 0.0f)
+          lo = Maximum(lo, bound);
+        else
+          hi = Minimum(hi, bound);
+      }
+    }
+    if (!row) continue;
+    int xs = (int)ceilf(lo), xe = (int)floorf(hi);
+    if (xs < x0) xs = x0;
+    if (xe > x1) xe = x1;
+    if (xs > xe) continue;
+
+    const int dx = xs - x0;
+    w0 -= e0dy * dx;
+    w1 -= e1dy * dx;
+    w2 -= e2dy * dx;
+
+    const int rowIdx = (y - bandY) * SCR_W;
+    uint16_t* col = colourBuf + rowIdx;
+    uint16_t* dep = depthBuf + rowIdx;
+
+    if (wire) {
+      for (int x = xs; x <= xe; ++x) {
         const float invw = (w0 * a.invw + w1 * b.invw + w2 * c.invw) * invArea;
         const uint16_t d = (uint16_t)ClampToRange(invw * 16384.0f, 0.0f, 65535.0f);
         if (d > dep[x]) {
-          bool draw = true;
-          if (wire) {
-            const float m = Minimum(fabsf(w0) * l0, Minimum(fabsf(w1) * l1, fabsf(w2) * l2));
-            draw = m < 1.2f;
-          }
-          if (draw) {
+          const float m = Minimum(fabsf(w0) * l0, Minimum(fabsf(w1) * l1, fabsf(w2) * l2));
+          if (m < 1.2f) {
             dep[x] = d;
-            if (wire) {
-              col[x] = 0xFFFF;
-            } else {
-              const int rr = (int)(w0 * ar + w1 * br + w2 * cr);
-              const int gg = (int)(w0 * ag + w1 * bg + w2 * cg);
-              const int bb2 = (int)(w0 * ab + w1 * bb + w2 * cb);
-              col[x] = (uint16_t)((rr << 11) | (gg << 5) | bb2);
-            }
+            col[x] = 0xFFFF;
           }
         }
+        w0 -= e0dy;
+        w1 -= e1dy;
+        w2 -= e2dy;
       }
-      // Step 1 px in x: d/dx of the edge function is -(edge dy).
-      w0 -= e0dy;
-      w1 -= e1dy;
-      w2 -= e2dy;
+      continue;
+    }
+
+    // All the interpolants are linear in x, so one step per pixel replaces the
+    // per-pixel multiply chain. Only the depth needs clamping; the colour
+    // channels are masked, which also keeps rounding drift harmless.
+    float invw = (w0 * a.invw + w1 * b.invw + w2 * c.invw) * invArea;
+    const float invwStep = -(e0dy * a.invw + e1dy * b.invw + e2dy * c.invw) * invArea;
+    float r = w0 * ar + w1 * br + w2 * cr;
+    float g = w0 * ag + w1 * bg + w2 * cg;
+    float bl = w0 * ab + w1 * bb + w2 * cb;
+    const float rStep = -(e0dy * ar + e1dy * br + e2dy * cr);
+    const float gStep = -(e0dy * ag + e1dy * bg + e2dy * cg);
+    const float bStep = -(e0dy * ab + e1dy * bb + e2dy * cb);
+    for (int x = xs; x <= xe; ++x) {
+      float v = invw * 16384.0f;
+      const uint16_t d = (uint16_t)(v < 0.0f ? 0.0f : (v > 65535.0f ? 65535.0f : v));
+      if (d > dep[x]) {
+        dep[x] = d;
+        // Clamp, do not mask: interpolating at a triangle edge can push a
+        // channel one step past its maximum, and masking would wrap it to
+        // zero (saturated snow turned magenta). Same reason the depth above
+        // is clamped. The +0.5 rounds instead of truncating, which keeps a
+        // flat-filled colour exact and makes gradients a half step truer.
+        const int rr = (int)(r + 0.5f), gg = (int)(g + 0.5f), bb2 = (int)(bl + 0.5f);
+        col[x] = (uint16_t)(((rr < 0 ? 0 : (rr > 31 ? 31 : rr)) << 11) |
+                            ((gg < 0 ? 0 : (gg > 63 ? 63 : gg)) << 5) |
+                            (bb2 < 0 ? 0 : (bb2 > 31 ? 31 : bb2)));
+      }
+      invw += invwStep;
+      r += rStep;
+      g += gStep;
+      bl += bStep;
     }
   }
 }
@@ -275,6 +342,20 @@ void Renderer::FillRect(int x, int y, int w, int h, uint16_t colour) {
   o.h = (int16_t)h;
   o.colour = colour;
   o.scale = 1;
+  o.text[0] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
+void Renderer::Line(int x0, int y0, int x1, int y1, uint16_t colour, uint8_t thickness) {
+  Overlay o;
+  o.kind = Overlay::OV_LINE;
+  o.x = (int16_t)x0;
+  o.y = (int16_t)y0;
+  o.w = (int16_t)x1;
+  o.h = (int16_t)y1;
+  o.colour = colour;
+  o.scale = thickness == 0 ? 1 : thickness;
   o.text[0] = 0;
   AddOverlay(o);
 }
@@ -347,6 +428,36 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
         }
         break;
       }
+      case Overlay::OV_LINE: {
+        int x = o.x, y = o.y;
+        const int x1 = o.w, y1 = o.h;
+        const int th = o.scale;
+        const int dx = abs(x1 - x), sx = x < x1 ? 1 : -1;
+        const int dy = -abs(y1 - y), sy = y < y1 ? 1 : -1;
+        int err = dx + dy;
+        for (;;) {
+          for (int t = 0; t != th; ++t) {
+            const int py = y + t;
+            if (py < bandY || py >= bandY + bandH) continue;
+            uint16_t* dst = colourBuf + (py - bandY) * SCR_W;
+            for (int u = 0; u != th; ++u) {
+              const int px = x + u;
+              if (px >= 0 && px < SCR_W) dst[px] = o.colour;
+            }
+          }
+          if (x == x1 && y == y1) break;
+          const int e2 = 2 * err;
+          if (e2 >= dy) {
+            err += dy;
+            x += sx;
+          }
+          if (e2 <= dx) {
+            err += dx;
+            y += sy;
+          }
+        }
+        break;
+      }
       case Overlay::OV_DOT:
       case Overlay::OV_RING: {
         const int r = o.w;
@@ -372,8 +483,14 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
 
 //==============================================================================
 void Renderer::Flush() {
-  static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
+  // Three band buffers: the band being rasterised, the one being transmitted,
+  // and the previous one whose transfer may still be finishing. Reusing a
+  // buffer three bands later is always safe, and it lets the SPI transfer of
+  // one band overlap the rasterising of the next.
+  static uint16_t colourBuf[3][SCR_W * BAND_HEIGHT];
   static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
+  rasterUs_ = pushUs_ = 0;
+  int slot = 0;
 
   // Horizon row: where a horizontal view ray projects. This camera has no
   // roll, so the horizon is a single row. Everything below it is ground.
@@ -387,6 +504,9 @@ void Renderer::Flush() {
 
   for (int band = NUM_BANDS - 1; band >= 0; --band) {
     const int bandY = band * BAND_HEIGHT;
+    uint16_t* colour = colourBuf[slot];
+    slot = (slot + 1) % 3;
+    const uint32_t tRaster = FlushNowUs();
 
     for (int row = 0; row != BAND_HEIGHT; ++row) {
       const int y = bandY + row;
@@ -396,7 +516,7 @@ void Renderer::Flush() {
         const float gt = (float)(y - horizonY) / (float)(SCR_H - 1 - horizonY);
         c = Lerp565(ground_, groundNear, gt);
       }
-      uint16_t* dst = colourBuf + row * SCR_W;
+      uint16_t* dst = colour + row * SCR_W;
       for (int x = 0; x != SCR_W; ++x) dst[x] = c;
     }
     memset(depthBuf, 0, sizeof(depthBuf));
@@ -404,21 +524,29 @@ void Renderer::Flush() {
     // Span sources (raycast terrain) draw before the 3D triangles so the
     // glider composites over them through the depth buffer. Bands arrive
     // bottom-to-top, which their column marching relies on.
-    if (bgFn_) bgFn_(bandY, BAND_HEIGHT, colourBuf, depthBuf, bgCtx_);
+    if (bgFn_) bgFn_(bandY, BAND_HEIGHT, colour, depthBuf, bgCtx_);
 
     for (int i = 0; i != nt_; ++i) {
       const STri& t = tris_[i];
       const uint16_t colours[3] = {vcol_[t.v[0]], vcol_[t.v[1]], vcol_[t.v[2]]};
-      RasteriseTriangle(sv_[t.v[0]], sv_[t.v[1]], sv_[t.v[2]], colours, colourBuf, depthBuf, bandY,
+      RasteriseTriangle(sv_[t.v[0]], sv_[t.v[1]], sv_[t.v[2]], colours, colour, depthBuf, bandY,
                         BAND_HEIGHT);
     }
     for (int i = 0; i != nc_; ++i) {
       const CTri& t = clipped_[i];
-      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colourBuf, depthBuf, bandY, BAND_HEIGHT);
+      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, BAND_HEIGHT);
     }
 
-    DrawOverlays(colourBuf, bandY, BAND_HEIGHT);
+    DrawOverlays(colour, bandY, BAND_HEIGHT);
+    const uint32_t tPush = FlushNowUs();
+    rasterUs_ += tPush - tRaster;
 
-    if (display_) display_->PushBand(bandY, BAND_HEIGHT, colourBuf);
+    if (display_) {
+      // By now the previous band has been transmitting for a whole raster
+      // pass, so this usually returns at once.
+      display_->Wait();
+      display_->PushBand(bandY, BAND_HEIGHT, colour);
+    }
+    pushUs_ += FlushNowUs() - tPush;
   }
 }

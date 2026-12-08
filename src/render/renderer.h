@@ -76,17 +76,22 @@ class Renderer {
   int NumVertices() const { return nv_; }
   int DroppedTriangles() const { return dropped_; }
   int ClippedTriangles() const { return nc_; }
+  // Time split of the last Flush(), for the performance budget. Zero on hosts
+  // without micros().
+  uint32_t RasterUs() const { return rasterUs_; }
+  uint32_t PushUs() const { return pushUs_; }
 
   // Overlays drawn on top of the 3D image inside the bands (no flicker).
   void Text(int x, int y, const char* text, uint16_t colour, uint8_t scale = 2);
   void FillRect(int x, int y, int w, int h, uint16_t colour);
+  void Line(int x0, int y0, int x1, int y1, uint16_t colour, uint8_t thickness = 1);
   void Ring(int cx, int cy, int radius, uint16_t colour);
   void Dot(int cx, int cy, int radius, uint16_t colour);
 
   static const int MAX_VERTS = 800;
   static const int MAX_TRIS = 1400;
   static const int MAX_CLIPPED = 64;
-  static const int MAX_OVERLAYS = 16;
+  static const int MAX_OVERLAYS = 48;
 
  private:
   struct STri {
@@ -97,7 +102,7 @@ class Renderer {
     uint16_t c[3];
   };
   struct Overlay {
-    enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_RING, OV_DOT } kind;
+    enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_LINE, OV_RING, OV_DOT } kind;
     int16_t x, y, w, h;
     uint16_t colour;
     uint8_t scale;
@@ -126,6 +131,7 @@ class Renderer {
   Overlay overlays_[MAX_OVERLAYS];
   int nv_ = 0, nt_ = 0, nc_ = 0, no_ = 0;
   int dropped_ = 0;
+  uint32_t rasterUs_ = 0, pushUs_ = 0;
   bool wireframe_ = false;
   BandSpanFn bgFn_ = nullptr;
   void* bgCtx_ = nullptr;
