@@ -91,6 +91,42 @@ int main() {
     ok = false;
   }
 
+  // Crash promptness: dive straight at the windward slope. The wing-tip check
+  // must fire before the glider sinks into the hill.
+  {
+    for (int i = 0; i != 10; ++i) ch[i] = 0;
+    ch[1] = -0.15f;  // slight down elevator
+    glider.SetControls(ch);
+    const Vec3 start(site.x - 90.0f, site.y, terrain.Height(site.x - 90.0f, site.y) + 8.0f);
+    const Mat3 intoHill = Mat3::AxisAngle(Vec3(0, 0, 1), 0.0f);  // uphill is +x
+    glider.Relaunch(start, intoHill, 14.0f);
+    float worst = 0.0f, crashPen = -1.0f, crashT = -1.0f;
+    float cdt = 0.0f;
+    for (int step = 0; step != 200 * 15; ++step) {
+      glider.Update(dt, world);
+      cdt += dt;
+      const RigidBody& b = glider.Body();
+      float pen = terrain.Height(b.pos.x, b.pos.y) - b.pos.z;
+      const Vec3 span = b.rot.RowY();
+      for (int k = -1; k <= 1; k += 2) {
+        const Vec3 tip = b.pos + span * (k * 0.8f);
+        pen = fmaxf(pen, terrain.Height(tip.x, tip.y) - tip.z);
+      }
+      worst = fmaxf(worst, pen);
+      if (glider.Crashed()) {
+        crashPen = pen;
+        crashT = cdt;
+        break;
+      }
+    }
+    printf("dive at the slope: crash at t=%.2f s, penetration %.2f m at"
+           " impact, worst %.2f m\n", crashT, crashPen, worst);
+    if (crashT < 0.2f || crashT > 12.0f || worst > 0.6f) {
+      printf("FAIL: crash detection is late or never fires\n");
+      ok = false;
+    }
+  }
+
   printf(ok ? "OK: flight test passed\n" : "FAIL: flight test\n");
   return ok ? 0 : 1;
 }

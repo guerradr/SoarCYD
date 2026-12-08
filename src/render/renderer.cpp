@@ -381,13 +381,21 @@ void Renderer::Flush() {
   const bool groundFill = hasGround_ && fabsf(cam_.up.z) > 0.1f;
   const int horizonY = (int)(SCR_H * 0.5f + focal * (cam_.forward.z / cam_.up.z));
 
+  // Below the horizon the ground fades from haze at the horizon to a darker
+  // valley floor at the bottom of the screen.
+  const uint16_t groundNear = ScaleColour(ground_, 0.65f);
+
   for (int band = NUM_BANDS - 1; band >= 0; --band) {
     const int bandY = band * BAND_HEIGHT;
 
     for (int row = 0; row != BAND_HEIGHT; ++row) {
       const int y = bandY + row;
       const float t = (float)y / (float)(SCR_H - 1);
-      const uint16_t c = groundFill && y > horizonY ? ground_ : Lerp565(skyTop_, skyHorizon_, t);
+      uint16_t c = Lerp565(skyTop_, skyHorizon_, t);
+      if (groundFill && y > horizonY) {
+        const float gt = (float)(y - horizonY) / (float)(SCR_H - 1 - horizonY);
+        c = Lerp565(ground_, groundNear, gt);
+      }
       uint16_t* dst = colourBuf + row * SCR_W;
       for (int x = 0; x != SCR_W; ++x) dst[x] = c;
     }

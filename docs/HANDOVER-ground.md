@@ -202,3 +202,67 @@ Remaining open item is still visual: how the panel reads at 1:1. The
 raycaster's spans give a classic voxel-look terrain; if stripes are still too
 strong, the next lever is sub-sample span-boundary refinement (bisect the
 height crossing) - cost, not structure.
+
+## 11. v0.16 / v0.17: the shard saga is CLOSED (root cause found)
+
+The "rhombus/triangle shards" seen from v0.8 to v0.15 were never terrain,
+banding, shading or the display path. They were a **rasteriser bug** in
+`Renderer::RasteriseTriangle`: the per-pixel x step was `+e0dx` for all three
+edge functions instead of `-e0dy`. Every triangle whose edges were not near 45
+degrees was sheared. Small glider triangles looked tolerable; the huge terrain
+triangles did not - which is why every mesh generation (and only the mesh)
+looked like shards, while the column raycaster (no triangles) looked solid.
+
+Fixed in v0.17 (`v0.17-rasterfix`), together with the edge epsilon: it was
+`|area| * 1e-3`, i.e. proportional to triangle size and worth multi-pixel
+spills on huge triangles with short edges; it is now a per-edge 0.05 px
+distance, `eps_i = 0.05 / l_i`.
+
+Measurement rig added so this class of bug cannot survive again:
+
+- `pc/raster_test.cpp` - double-precision oracle tests: T1 giant triangle,
+  T2a/b/c quad with a shared diagonal, T3 terrain grid across band seams, T4
+  near-plane clip. Asserts 0 holes and 0 spills.
+- `tools/raster_check.ps1` - renders the same scenes with 15 bands and with one
+  240-row band and byte-compares them: identical, so the band architecture is
+  proven innocent.
+- `tools/check_fast.ps1` now runs: CYD build + raster tests + band identity +
+  the sun/ground checks + the chase-camera/expo checks.
+
+v0.16 had already replaced the heightmap with an analytic Gaussian ridge
+(`src/terrain.cpp`), so physics and rendering sample the same `Height()`.
+13x13 mesh at 30 m, Gouraud with a two-green palette, 6 tree billboards.
+20 fps, heap 283 KB, `drop 0` on the panel.
+
+## 12. v0.18 polish (sun, ground tone, camera, crash, sticks)
+
+- Sun: real 3D geometry 420 m along `kSunDir`, drawn as three concentric
+  annuli (halo 30 m, mid 18 m, core 9 m) so it is depth-tested and terrain can
+  hide it. Annuli, not stacked discs: the depth buffer only resolves ~11 m at
+  420 m, so coplanar discs z-fight and the core disappears. The sun sits at
+  only 7 degrees elevation because the chase camera looks 15 degrees down
+  through a 51 degree lens - the top of the screen is ~11 degrees above the
+  horizon, so a physically high sun would never be visible. Shading still uses
+  the original `kLight`.
+- Ground backdrop below the horizon: lerp from haze at the horizon row to
+  `ScaleColour(ground_, 0.65)` at the bottom (was a flat grey band).
+- Chase camera extracted to `src/chase_cam.h`: yaw follows the direction of
+  travel (velocity; nose below 2 m/s), exponential smoothing 2.5/s, shortest
+  arc, position smoothing 6/s, fixed 0.26 rad down tilt. Cannot roll.
+- Crash: ground contact now tests the wing tips (+/-0.8 m along the span) as
+  well as the CG; clearance < 0.2 m crashes above 3.5 m/s.
+- Sticks: 35 percent expo in `src/sticks.h` (`x * (0.65 + 0.35 x^2)`).
+- Wings drawn thicker (min 0.02 m, 16 percent of chord) for readability.
+
+Numeric evidence (all in `check_fast.ps1`, no eyeballing):
+- `pc/sun_test.cpp` S1..S3 + G1: sun core at screen (207, 19) with horizon row
+  53; glow counts halo 262 > mid 118 > core 50; a cover quad in front removes
+  every sun pixel; backdrop luminance 90 -> 76 -> 58 down the screen.
+- `pc/cam_test.cpp` C1..C5 + E1: sharpest yaw step 2.75 deg/frame, no roll
+  (r0.z = 0), +/-180 wrap takes the short way, roll/pitch swings move the yaw
+  0.0000 deg, 30 and 120 fps land on the same yaw, expo quarter stick = 67
+  percent.
+- `pc/fly_test.cpp` dive at the slope: crash at 3.25 s with the deepest point
+  0.19 m ABOVE the surface and 0.00 m penetration at any time.
+- Device `pc/device_v018_final.png`: core row 19.7, glow 285/74/46, luminance
+  profile 122 -> 89 -> 68 -> 84 -> 57 -> 55, 20 fps, `drop 0`, heap 283016.

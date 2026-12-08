@@ -262,15 +262,23 @@ void Glider::Update(float dt, const World& world) {
 
     body_.Step(dt);
 
-    // Ground contact: simple crash / rest model for the tiny build.
+    // Ground contact: check the wing tips as well as the CG - the glider is
+    // ~1.6 m across, so a centre-only check let it sink into the hill before
+    // the crash fired.
     const float ground = world.TerrainHeight(body_.pos);
-    if (body_.pos.z < ground + 0.15f) {
-      if (body_.vel.Length() > 4.0f) {
+    const Vec3 span = body_.rot.RowY();
+    float clearance = body_.pos.z - ground;
+    for (int k = -1; k <= 1; k += 2) {
+      const Vec3 tip = body_.pos + span * (k * 0.8f);
+      clearance = Minimum(clearance, tip.z - world.TerrainHeight(tip));
+    }
+    if (clearance < 0.2f) {
+      if (body_.vel.Length() > 3.5f) {
         crashed_ = true;
         body_.vel = Vec3();
         body_.angVel = Vec3();
-      } else {
-        body_.pos.z = ground + 0.15f;
+      } else if (body_.pos.z < ground + 0.2f) {
+        body_.pos.z = ground + 0.2f;
         body_.vel = Vec3();
         body_.angVel = Vec3();
       }

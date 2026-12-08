@@ -17,6 +17,11 @@ const int kMeshSide = 13;
 const float kMeshStep = 30.0f;
 
 const Vec3 kLight = Vec3(0.5f, -0.3f, 0.8f).Normalised();
+// Where the sun is DRAWN. The chase camera looks 15 degrees down through a 51
+// degree lens, so the top of the screen is only ~11 degrees above the horizon:
+// a physically high sun would never be on screen. This is a low morning sun,
+// offset from the shading light (kLight) so it stays in frame at launch.
+const Vec3 kSunDir = Vec3(0.17235f, 0.97747f, 0.12187f);  // azimuth 80, elevation 7
 const uint16_t kValley = RGB565(95, 135, 65);
 const uint16_t kRidge = RGB565(32, 72, 36);
 const uint16_t kTree = RGB565(22, 48, 22);
@@ -39,6 +44,45 @@ inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
   const int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
   return (uint16_t)(((int)(ar + (br - ar) * t) << 11) | ((int)(ag + (bg - ag) * t) << 5) |
                     (int)(ab + (bb - ab) * t));
+}
+
+// A sun billboard far along the sun direction: real 3D triangles, so the
+// depth buffer lets terrain occlude it. The glow is drawn as concentric
+// annuli rather than overlapping discs: the depth buffer only resolves about
+// 11 m at this distance, so stacked coplanar discs would z-fight.
+void DrawSun(Renderer& r, const Camera& cam) {
+  const Vec3 centre = cam.pos + kSunDir * 420.0f;
+  const Vec3 sr(cam.view.r0.x, cam.view.r0.y, cam.view.r0.z);
+  const Vec3 su(cam.view.r1.x, cam.view.r1.y, cam.view.r1.z);
+  static const float kRad[3] = {30.0f, 18.0f, 9.0f};  // outer radius per band
+  static const uint16_t kCol[3] = {RGB565(96, 130, 190), RGB565(210, 190, 120),
+                                   RGB565(255, 244, 190)};
+  const int kSeg = 6;
+  for (int k = 0; k != 3; ++k) {
+    const float ro = kRad[k];
+    const float ri = (k == 2) ? 0.0f : kRad[k + 1];
+    int outer[kSeg];
+    for (int i = 0; i != kSeg; ++i) {
+      const float ang = i * 6.2831853f / kSeg;
+      outer[i] = r.AddVertex(centre + sr * (cosf(ang) * ro) + su * (sinf(ang) * ro));
+    }
+    if (ri <= 0.0f) {
+      const int ci = r.AddVertex(centre);
+      for (int i = 0; i != kSeg; ++i)
+        r.AddTriangle(ci, outer[i], outer[(i + 1) % kSeg], kCol[k]);
+      continue;
+    }
+    int inner[kSeg];
+    for (int i = 0; i != kSeg; ++i) {
+      const float ang = i * 6.2831853f / kSeg;
+      inner[i] = r.AddVertex(centre + sr * (cosf(ang) * ri) + su * (sinf(ang) * ri));
+    }
+    for (int i = 0; i != kSeg; ++i) {
+      const int j = (i + 1) % kSeg;
+      r.AddTriangle(inner[i], inner[j], outer[j], kCol[k]);
+      r.AddTriangle(inner[i], outer[j], outer[i], kCol[k]);
+    }
+  }
 }
 
 // Colours one mesh vertex from the analytic surface and adds it.
@@ -126,4 +170,6 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
     const int i2 = r.AddVertex(Vec3(tx, ty, th + ht));
     r.AddTriangle(i0, i1, i2, kTree);
   }
+
+  DrawSun(r, cam);
 }

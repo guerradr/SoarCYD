@@ -10,6 +10,15 @@ try {
     Write-Host "OK: CYD firmware builds" -ForegroundColor Green
     & (Join-Path $PSScriptRoot 'raster_check.ps1')
     if ($LASTEXITCODE -ne 0) { throw "raster check failed" }
+    $zig = 'C:\tools\zig-x86_64-windows-0.17.1\zig.exe'
+    & $zig c++ -std=c++17 -O2 -DBAND_HEIGHT=240 -I src pc/sun_test.cpp src/render/renderer.cpp src/terrain.cpp -o pc/sun_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "sun test build failed" }
+    & ./pc/sun_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "sun/ground check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/cam_test.cpp src/render/renderer.cpp -o pc/cam_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "camera test build failed" }
+    & ./pc/cam_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "chase camera check failed" }
 }
 finally {
     Pop-Location

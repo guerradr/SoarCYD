@@ -6,6 +6,8 @@
 #include <XPT2046_Touchscreen.h>
 
 #include "config.h"
+#include "chase_cam.h"
+#include "sticks.h"
 #include "data/glider_data.h"
 #include "host/dsm.h"
 #include "host/sbus.h"
@@ -37,6 +39,10 @@ static bool rcValid = false;
 static Vec3 touchStick(0, 0, 0);  // ail, ele, rud in -1..1
 static bool touchActive = false;
 
+// Chase-camera yaw, smoothed so the view can never tumble: it follows the
+// direction of travel, not the body attitude (which swings with roll/pitch).
+static ChaseCam chase;
+
 static const float PHYS_DT = 1.0f / 200.0f;
 
 //------------------------------------------------------------------------------
@@ -51,6 +57,9 @@ static void launch() {
   glider.Relaunch(p, rot, kWeasel.launchSpeed);
   camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
   camera.forward = rot.RowX();
+  camera.up = Vec3(0, 0, 1);
+  camera.Update();
+  chase.Reset(camera);
 }
 
 //------------------------------------------------------------------------------
@@ -94,6 +103,8 @@ static void read_input(bool crashed) {
     channels[1] = SbusMap(raw[1]) / 1024.0f;   // elevator
     channels[3] = SbusMap(raw[2]) / 1024.0f;   // throttle
     channels[2] = SbusMap(raw[3]) / 1024.0f;   // rudder
+    // Expo: finer near centre, full throw at the ends.
+    for (int i = 0; i != 4; ++i) channels[i] = StickExpo(channels[i]);
   }
 
   touchActive = false;
@@ -119,21 +130,8 @@ static void read_input(bool crashed) {
 
 //------------------------------------------------------------------------------
 static void update_camera(float dt) {
-  // Stable chase camera: follow the plane's heading, not its pitch/roll, with
-  // a fixed downward tilt - the horizon stays put and the ground stays in view.
-  Vec3 heading = glider.Body().rot.RowX();
-  heading.z = 0.0f;
-  if (heading.LengthSquared() < 1e-4f) heading = Vec3(1, 0, 0);
-  heading.Normalise();
-
-  const Vec3 want = glider.Body().pos - heading * 7.0f + Vec3(0, 0, 3.5f);
-  const float k = 1.0f - expf(-dt * 6.0f);
-  camera.pos += (want - camera.pos) * k;
-
-  const float pitch = 0.26f;  // ~15 degrees down
-  camera.forward = Vec3(heading.x * cosf(pitch), heading.y * cosf(pitch), -sinf(pitch));
-  camera.up = Vec3(0, 0, 1);
-  camera.Update();
+  chase.Update(glider.Body().pos, glider.Body().vel, glider.Body().rot.RowX(), dt,
+               &camera);
 }
 
 //------------------------------------------------------------------------------
@@ -276,7 +274,6 @@ void loop() {
   renderer.SetGroundBackdrop(GROUND_HAZE);
   renderer.SetWireframe(wireDebug);
   terrain.Render(renderer, camera, GROUND_HAZE, checkerDebug);
-  renderer.Dot(268, 30, 7, RGB565(255, 226, 120));  // sun
   DrawGliderShadow(renderer, glider, terrain);
   DrawGlider(renderer, glider);
   queue_hud(renderer, fps, vario);

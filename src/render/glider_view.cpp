@@ -32,7 +32,7 @@ void DrawGlider(Renderer& r, const Glider& g) {
     // shift by half a span before drawing. The visual thickness is
     // exaggerated: a real wing is too thin to see.
     const Transform shift(Mat3(), Vec3(0, p.span * 0.5f, 0));
-    const float thickness = Maximum(0.012f, p.chord * 0.12f);
+    const float thickness = Maximum(0.02f, p.chord * 0.16f);
     AddSlab(r, shift * tm, Vec3(p.chord * 0.5f, p.span * 0.5f, thickness), colour);
   }
   for (int i = 0; i != g.Def().numFuselages; ++i) {
