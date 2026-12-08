@@ -91,8 +91,8 @@ static void read_input(bool crashed) {
     for (int i = 0; i != 4; ++i) raw[i] = sbus.ch[i];
   }
   if (rcValid) {
-    channels[0] = SbusMap(raw[0]) / 1024.0f;   // aileron
-    channels[1] = -SbusMap(raw[1]) / 1024.0f;  // elevator: pull back = nose up
+    channels[0] = -SbusMap(raw[0]) / 1024.0f;  // aileron
+    channels[1] = SbusMap(raw[1]) / 1024.0f;   // elevator
     channels[3] = SbusMap(raw[2]) / 1024.0f;   // throttle
     channels[2] = SbusMap(raw[3]) / 1024.0f;   // rudder
   }
@@ -107,13 +107,13 @@ static void read_input(bool crashed) {
       return;
     }
     // Virtual stick: centre (86, 168), full deflection at 64 px.
-    // Drag down = pull back = nose up (negative elevator channel).
-    touchStick.x = ClampToRange((sy - 168) / 64.0f, -1.0f, 1.0f);
+    // The dot follows the finger: up is positive.
+    touchStick.x = ClampToRange((168 - sy) / 64.0f, -1.0f, 1.0f);
     touchStick.y = ClampToRange((sx - 86) / 64.0f, -1.0f, 1.0f);
     touchActive = true;
     if (!rcValid) {
-      channels[1] = -touchStick.x;
-      channels[0] = touchStick.y;
+      channels[0] = -touchStick.y;  // same sign as the RC mapping
+      channels[1] = touchStick.x;
     }
   }
 }
@@ -130,34 +130,35 @@ static void update_camera(float dt) {
 }
 
 //------------------------------------------------------------------------------
-static void draw_hud(float fps, float vario) {
+static const uint16_t SKY_TOP = RGB565(38, 92, 176);
+static const uint16_t SKY_HORIZON = RGB565(176, 206, 232);
+
+static void queue_hud(Renderer& r, float fps, float vario) {
   char buf[64];
   const uint16_t bg = TFT_BLACK;
-  tft.fillRect(0, 0, 150, 34, bg);
-  tft.setTextColor(TFT_WHITE, bg);
+  r.FillRect(0, 0, 150, 34, bg);
   snprintf(buf, sizeof buf, "%4.1f m/s", glider.Speed());
-  tft.drawString(buf, 4, 2, 2);
-  snprintf(buf, sizeof buf, "AGL %4.0f m", glider.Altitude() - terrain.Height(glider.Body().pos.x, glider.Body().pos.y));
-  tft.drawString(buf, 4, 18, 2);
+  r.Text(4, 2, buf, TFT_WHITE, 2);
+  snprintf(buf, sizeof buf, "AGL %4.0f m",
+           glider.Altitude() - terrain.Height(glider.Body().pos.x, glider.Body().pos.y));
+  r.Text(4, 18, buf, TFT_WHITE, 2);
 
-  tft.fillRect(0, 40, 150, 18, bg);
-  tft.setTextColor(vario >= 0 ? TFT_GREEN : TFT_ORANGE, bg);
+  r.FillRect(0, 40, 150, 16, bg);
   snprintf(buf, sizeof buf, "vario %+4.1f m/s", vario);
-  tft.drawString(buf, 4, 42, 2);
+  r.Text(4, 42, buf, vario >= 0 ? TFT_GREEN : TFT_ORANGE, 2);
 
-  tft.fillRect(SCR_W - 150, 0, 150, 18, bg);
-  tft.setTextColor(rcValid ? TFT_GREEN : TFT_YELLOW, bg);
-  tft.drawString(inputName, SCR_W - 146, 2, 2);
+  r.FillRect(SCR_W - 150, 0, 150, 16, bg);
+  r.Text(SCR_W - 8 - (int)strlen(inputName) * 12, 2, inputName,
+         rcValid ? TFT_GREEN : TFT_YELLOW, 2);
 
-  tft.fillRect(SCR_W - 90, SCR_H - 18, 90, 16, bg);
-  tft.setTextColor(TFT_DARKGREY, bg);
+  r.FillRect(SCR_W - 78, SCR_H - 16, 78, 14, bg);
   snprintf(buf, sizeof buf, "%.0f fps", fps);
-  tft.drawRightString(buf, SCR_W - 4, SCR_H - 16, 2);
+  r.Text(SCR_W - 4 - (int)strlen(buf) * 12, SCR_H - 16, buf, TFT_DARKGREY, 2);
 
   if (touchActive) {
-    tft.drawCircle(86, 168, 40, TFT_DARKGREY);
-    tft.drawCircle(86, 168, 6, TFT_DARKGREY);
-    tft.fillCircle(86 + (int)(touchStick.y * 40), 168 - (int)(touchStick.x * 40), 8, TFT_WHITE);
+    r.Ring(86, 168, 40, TFT_DARKGREY);
+    r.Ring(86, 168, 6, TFT_DARKGREY);
+    r.Dot(86 + (int)(touchStick.y * 40), 168 - (int)(touchStick.x * 40), 8, TFT_WHITE);
   }
 }
 
@@ -226,12 +227,6 @@ void loop() {
   vario = vario * 0.95f + glider.Body().vel.z * 0.05f;
   update_camera(dt);
 
-  renderer.Begin(camera, display);
-  renderer.SetSky(RGB565(38, 92, 176), RGB565(176, 206, 232));
-  terrain.Render(renderer, camera, glider.Body().pos, 44.0f);
-  DrawGlider(renderer, glider);
-  renderer.Flush();
-
   fpsAccum += dt;
   fpsFrames++;
   if (fpsAccum > 0.5f) {
@@ -239,20 +234,29 @@ void loop() {
     fpsAccum = 0;
     fpsFrames = 0;
   }
-  draw_hud(fps, vario);
 
-  if (glider.Crashed()) {
-    tft.fillRect(0, SCR_H / 2 - 20, SCR_W, 44, TFT_BLACK);
-    tft.setTextColor(TFT_RED, TFT_BLACK);
-    tft.drawCentreString("CRASHED - tap to relaunch", SCR_W / 2, SCR_H / 2 - 8, 2);
+  renderer.Begin(camera, display);
+  renderer.SetSky(SKY_TOP, SKY_HORIZON);
+  terrain.Render(renderer, camera, glider.Body().pos, 44.0f, SKY_HORIZON);
+  DrawGlider(renderer, glider);
+  queue_hud(renderer, fps, vario);
+
+  bool showCrash = glider.Crashed();
+  if (showCrash) {
     // With no one at the screen (or a TX in hand) keep the demo flying.
     static uint32_t crashedSince = 0;
     if (crashedSince == 0) crashedSince = millis();
     if (millis() - crashedSince > 2000) {
       crashedSince = 0;
       launch();
+      showCrash = false;
+    } else {
+      const char* msg = "CRASHED - tap to relaunch";
+      renderer.FillRect(0, SCR_H / 2 - 20, SCR_W, 40, TFT_BLACK);
+      renderer.Text((SCR_W - (int)strlen(msg) * 12) / 2, SCR_H / 2 - 8, msg, TFT_RED, 2);
     }
   }
+  renderer.Flush();
 
 #ifdef PICASIM_RELEASE
   // nothing

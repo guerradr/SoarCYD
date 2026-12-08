@@ -49,9 +49,16 @@ class Renderer {
   void SetSky(uint16_t top, uint16_t horizon) { skyTop_ = top; skyHorizon_ = horizon; }
   int NumTriangles() const { return nt_ + nc_; }
 
+  // Overlays drawn on top of the 3D image inside the bands (no flicker).
+  void Text(int x, int y, const char* text, uint16_t colour, uint8_t scale = 2);
+  void FillRect(int x, int y, int w, int h, uint16_t colour);
+  void Ring(int cx, int cy, int radius, uint16_t colour);
+  void Dot(int cx, int cy, int radius, uint16_t colour);
+
   static const int MAX_VERTS = 800;
   static const int MAX_TRIS = 1800;
   static const int MAX_CLIPPED = 64;
+  static const int MAX_OVERLAYS = 16;
 
  private:
   struct STri {
@@ -62,6 +69,16 @@ class Renderer {
     RenderSVert s[3];
     uint16_t colour;
   };
+  struct Overlay {
+    enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_RING, OV_DOT } kind;
+    int16_t x, y, w, h;
+    uint16_t colour;
+    uint8_t scale;
+    char text[32];
+  };
+
+  void AddOverlay(Overlay& o);
+  void DrawOverlays(uint16_t* colourBuf, int bandY, int bandH);
 
   void AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
                   uint16_t colour);
@@ -76,7 +93,8 @@ class Renderer {
   RenderSVert sv_[MAX_VERTS];
   STri tris_[MAX_TRIS];
   CTri clipped_[MAX_CLIPPED];
-  int nv_ = 0, nt_ = 0, nc_ = 0;
+  Overlay overlays_[MAX_OVERLAYS];
+  int nv_ = 0, nt_ = 0, nc_ = 0, no_ = 0;
 };
 
 #endif

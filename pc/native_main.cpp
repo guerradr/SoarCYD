@@ -64,8 +64,21 @@ int main(int argc, char** argv) {
   FrameDisplay display;
   renderer.Begin(camera, &display);
   renderer.SetSky(RGB565(38, 92, 176), RGB565(176, 206, 232));
-  terrain.Render(renderer, camera, glider.Body().pos, 44.0f);
+  terrain.Render(renderer, camera, glider.Body().pos, 44.0f, RGB565(176, 206, 232));
   DrawGlider(renderer, glider);
+
+  // Overlay check: the same HUD pieces the firmware queues.
+  const uint16_t black = RGB565(0, 0, 0), white = RGB565(255, 255, 255);
+  const uint16_t green = RGB565(0, 255, 0), grey = RGB565(128, 128, 128);
+  renderer.FillRect(0, 0, 150, 34, black);
+  renderer.Text(4, 2, "12.3 m/s", white, 2);
+  renderer.Text(4, 18, "AGL   24 m", white, 2);
+  renderer.Text(4, 42, "vario +1.2 m/s", green, 2);
+  renderer.Text(SCR_W - 8 - 4 * 12, 2, "DSM2", green, 2);
+  renderer.Text(SCR_W - 4 - 6 * 12, SCR_H - 16, "20 fps", grey, 2);
+  renderer.Ring(86, 168, 40, grey);
+  renderer.Ring(86, 168, 6, grey);
+  renderer.Dot(86 + 20, 168 - 25, 8, white);
   renderer.Flush();
 
   FILE* f = fopen(out, "wb");

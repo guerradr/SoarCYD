@@ -68,7 +68,8 @@ float Terrain::Height(float x, float y) const {
 }
 
 //==============================================================================
-void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius) const {
+void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius,
+                     uint16_t fogColour) const {
   const float cell = 4.0f;
   const int half = (int)(radius / cell);
   if (half < 2) return;
@@ -98,17 +99,23 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
     for (int i = 0; i + 1 < side; ++i) {
       const int a = idx[j * side + i], b = idx[j * side + i + 1];
       const int c = idx[(j + 1) * side + i + 1], d = idx[(j + 1) * side + i];
-      const float hAvg = 0.25f * (hs[j * side + i] + hs[j * side + i + 1] +
-                                 hs[(j + 1) * side + i + 1] + hs[(j + 1) * side + i]);
-      const float dx = hs[j * side + i + 1] - hs[j * side + i];
-      const float dy = hs[(j + 1) * side + i] - hs[j * side + i];
+      const float h00 = hs[j * side + i], h10 = hs[j * side + i + 1];
+      const float h01 = hs[(j + 1) * side + i], h11 = hs[(j + 1) * side + i + 1];
+      const float hAvg = 0.25f * (h00 + h10 + h01 + h11);
+      // One normal for the whole quad, so the two triangles don't read as a checkerboard.
+      const float dx = 0.5f * (h10 + h11 - h00 - h01);
+      const float dy = 0.5f * (h01 + h11 - h00 - h10);
       const Vec3 n = Vec3(-dx, -dy, cell).Normalised();
       const float slope = 1.0f - n.z;
       uint16_t base = Mix565(grass, dry, ClampToRange(hAvg / 55.0f, 0.0f, 1.0f));
       base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
-      r.AddTriangle(a, b, c, Shade(base, n));
-      r.AddTriangle(a, c, d, Shade(base, n));
+      uint16_t colour = Shade(base, n);
+      // Fog towards the horizon so the edge of the grid fades into the sky.
+      const Vec3 centre(x0 + (i + 0.5f) * cell, y0 + (j + 0.5f) * cell, hAvg);
+      const float dist = (centre - cam.pos).Length();
+      colour = Mix565(colour, fogColour, ClampToRange((dist - 20.0f) / 90.0f, 0.0f, 0.85f));
+      r.AddTriangle(a, b, c, colour);
+      r.AddTriangle(a, c, d, colour);
     }
   }
-  (void)cam;
 }

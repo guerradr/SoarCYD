@@ -18,7 +18,8 @@ class Terrain {
   const Vec3& Origin() const { return origin_; }
 
   // Draws a square grid of cells around the camera target.
-  void Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius) const;
+  void Render(Renderer& r, const Camera& cam, const Vec3& focus, float radius,
+              uint16_t fogColour) const;
 
   int16_t* Raw() { return h_; }
   const int16_t* Raw() const { return h_; }

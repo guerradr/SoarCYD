@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "font5x7.h"
+
 namespace {
 inline float FocalLength(const Camera& cam) {
   return (SCR_H * 0.5f) / tanf(cam.fovY * 0.5f);
@@ -47,7 +49,7 @@ void Camera::Update() {
 void Renderer::Begin(const Camera& camera, BandDisplay* display) {
   cam_ = camera;
   display_ = display;
-  nv_ = nt_ = nc_ = 0;
+  nv_ = nt_ = nc_ = no_ = 0;
 }
 
 //==============================================================================
@@ -162,6 +164,132 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
 }
 
 //==============================================================================
+void Renderer::AddOverlay(Overlay& o) {
+  if (no_ >= MAX_OVERLAYS) return;
+  overlays_[no_++] = o;
+}
+
+//==============================================================================
+void Renderer::Text(int x, int y, const char* text, uint16_t colour, uint8_t scale) {
+  Overlay o;
+  o.kind = Overlay::OV_TEXT;
+  o.x = (int16_t)x;
+  o.y = (int16_t)y;
+  o.w = o.h = 0;
+  o.colour = colour;
+  o.scale = scale == 0 ? 1 : scale;
+  size_t i = 0;
+  for (; text[i] != 0 && i + 1 < sizeof(o.text); ++i) o.text[i] = text[i];
+  o.text[i] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
+void Renderer::FillRect(int x, int y, int w, int h, uint16_t colour) {
+  Overlay o;
+  o.kind = Overlay::OV_RECT;
+  o.x = (int16_t)x;
+  o.y = (int16_t)y;
+  o.w = (int16_t)w;
+  o.h = (int16_t)h;
+  o.colour = colour;
+  o.scale = 1;
+  o.text[0] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
+void Renderer::Ring(int cx, int cy, int radius, uint16_t colour) {
+  Overlay o;
+  o.kind = Overlay::OV_RING;
+  o.x = (int16_t)cx;
+  o.y = (int16_t)cy;
+  o.w = (int16_t)radius;
+  o.h = 0;
+  o.colour = colour;
+  o.scale = 1;
+  o.text[0] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
+void Renderer::Dot(int cx, int cy, int radius, uint16_t colour) {
+  Overlay o;
+  o.kind = Overlay::OV_DOT;
+  o.x = (int16_t)cx;
+  o.y = (int16_t)cy;
+  o.w = (int16_t)radius;
+  o.h = 0;
+  o.colour = colour;
+  o.scale = 1;
+  o.text[0] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
+void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
+  for (int i = 0; i != no_; ++i) {
+    const Overlay& o = overlays_[i];
+    switch (o.kind) {
+      case Overlay::OV_TEXT: {
+        const int s = o.scale;
+        int cx = o.x;
+        for (const char* p = o.text; *p != 0; ++p) {
+          const uint8_t ch = (uint8_t)*p;
+          for (int col = 0; col != 5; ++col) {
+            const uint8_t bits = kFont5x7[ch * 5 + col];
+            for (int row = 0; row != 7; ++row) {
+              if ((bits & (1 << row)) == 0) continue;
+              const int px = cx + col * s;
+              const int py = o.y + row * s;
+              for (int yy = 0; yy != s; ++yy) {
+                const int sy = py + yy - bandY;
+                if (sy < 0 || sy >= bandH) continue;
+                uint16_t* dst = colourBuf + sy * SCR_W;
+                for (int xx = 0; xx != s; ++xx) {
+                  const int sx = px + xx;
+                  if (sx >= 0 && sx < SCR_W) dst[sx] = o.colour;
+                }
+              }
+            }
+          }
+          cx += 6 * s;
+        }
+        break;
+      }
+      case Overlay::OV_RECT: {
+        const int y0 = Maximum(o.y, bandY);
+        const int y1 = Minimum(o.y + o.h, bandY + bandH);
+        for (int y = y0; y < y1; ++y) {
+          uint16_t* dst = colourBuf + (y - bandY) * SCR_W;
+          for (int x = Maximum(o.x, 0); x < Minimum(o.x + o.w, SCR_W); ++x) dst[x] = o.colour;
+        }
+        break;
+      }
+      case Overlay::OV_DOT:
+      case Overlay::OV_RING: {
+        const int r = o.w;
+        for (int dy = -r; dy <= r; ++dy) {
+          const int y = o.y + dy;
+          if (y < bandY || y >= bandY + bandH) continue;
+          const int half = (int)sqrtf((float)(r * r - dy * dy));
+          uint16_t* dst = colourBuf + (y - bandY) * SCR_W;
+          if (o.kind == Overlay::OV_DOT) {
+            for (int x = Maximum(o.x - half, 0); x <= Minimum(o.x + half, SCR_W - 1); ++x)
+              dst[x] = o.colour;
+          } else {
+            const int xl = o.x - half, xr = o.x + half;
+            if (xl >= 0 && xl < SCR_W) dst[xl] = o.colour;
+            if (xr >= 0 && xr < SCR_W) dst[xr] = o.colour;
+          }
+        }
+        break;
+      }
+    }
+  }
+}
+
+//==============================================================================
 void Renderer::Flush() {
   static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
   static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
@@ -187,6 +315,8 @@ void Renderer::Flush() {
       const CTri& t = clipped_[i];
       RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.colour, colourBuf, depthBuf, bandY, BAND_HEIGHT);
     }
+
+    DrawOverlays(colourBuf, bandY, BAND_HEIGHT);
 
     if (display_) display_->PushBand(bandY, BAND_HEIGHT, colourBuf);
   }
