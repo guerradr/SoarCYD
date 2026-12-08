@@ -91,6 +91,14 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
       idx[j * side + i] = (int16_t)r.AddVertex(Vec3(x, y, h));
     }
   }
+  // Smooth normal at a grid corner, from the neighbouring heights (no storage).
+  auto cornerNormal = [&](int i, int j) {
+    const int i0 = i > 0 ? i - 1 : i, i1 = i + 1 < side ? i + 1 : i;
+    const int j0 = j > 0 ? j - 1 : j, j1 = j + 1 < side ? j + 1 : j;
+    const float gx = (hs[j * side + i1] - hs[j * side + i0]) / ((i1 - i0) * cell);
+    const float gy = (hs[j1 * side + i] - hs[j0 * side + i]) / ((j1 - j0) * cell);
+    return Vec3(-gx, -gy, 1.0f).Normalised();
+  };
 
   const uint16_t grass = RGB565(66, 112, 48);
   const uint16_t rock = RGB565(122, 112, 96);
@@ -103,15 +111,14 @@ void Terrain::Render(Renderer& r, const Camera& cam, const Vec3& focus, float ra
       const float h00 = hs[j * side + i], h10 = hs[j * side + i + 1];
       const float h01 = hs[(j + 1) * side + i], h11 = hs[(j + 1) * side + i + 1];
       const float hAvg = 0.25f * (h00 + h10 + h01 + h11);
-      // One normal for the whole quad, so the two triangles don't read as a checkerboard.
-      const float dx = 0.5f * (h10 + h11 - h00 - h01);
-      const float dy = 0.5f * (h01 + h11 - h00 - h10);
-      const Vec3 n = Vec3(-dx, -dy, cell).Normalised();
+      // Smoothed normal: the average of the four corner normals.
+      const Vec3 n =
+          (cornerNormal(i, j) + cornerNormal(i + 1, j) + cornerNormal(i + 1, j + 1) +
+           cornerNormal(i, j + 1))
+              .Normalised();
       const float slope = 1.0f - n.z;
       uint16_t base = Mix565(grass, dry, ClampToRange(hAvg / 55.0f, 0.0f, 1.0f));
       base = Mix565(base, rock, ClampToRange(slope * 6.0f, 0.0f, 1.0f));
-      // Checker the quads: a strong depth cue on an otherwise flat-shaded slope.
-      if ((i ^ j) & 1) base = ScaleColour(base, 0.78f);
       uint16_t colour = Shade(base, n);
       // Fog towards the horizon so the edge of the grid fades into the sky.
       const Vec3 centre(x0 + (i + 0.5f) * cell, y0 + (j + 0.5f) * cell, hAvg);

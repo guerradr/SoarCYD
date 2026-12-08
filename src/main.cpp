@@ -118,13 +118,19 @@ static void read_input(bool crashed) {
 
 //------------------------------------------------------------------------------
 static void update_camera(float dt) {
-  const Vec3 forward = glider.Body().rot.RowX();
-  // Chase camera: 7 m behind, 3.5 m above, looking slightly down so the
-  // slope fills the lower part of the view.
-  const Vec3 want = glider.Body().pos - forward * 7.0f + Vec3(0, 0, 3.5f);
+  // Stable chase camera: follow the plane's heading, not its pitch/roll, with
+  // a fixed downward tilt - the horizon stays put and the ground stays in view.
+  Vec3 heading = glider.Body().rot.RowX();
+  heading.z = 0.0f;
+  if (heading.LengthSquared() < 1e-4f) heading = Vec3(1, 0, 0);
+  heading.Normalise();
+
+  const Vec3 want = glider.Body().pos - heading * 7.0f + Vec3(0, 0, 3.5f);
   const float k = 1.0f - expf(-dt * 6.0f);
   camera.pos += (want - camera.pos) * k;
-  camera.forward = (glider.Body().pos + forward * 6.0f - camera.pos).Normalised();
+
+  const float pitch = 0.26f;  // ~15 degrees down
+  camera.forward = Vec3(heading.x * cosf(pitch), heading.y * cosf(pitch), -sinf(pitch));
   camera.up = Vec3(0, 0, 1);
   camera.Update();
 }

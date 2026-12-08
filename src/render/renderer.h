@@ -60,7 +60,7 @@ class Renderer {
 
   static const int MAX_VERTS = 800;
   static const int MAX_TRIS = 1400;
-  static const int MAX_CLIPPED = 128;
+  static const int MAX_CLIPPED = 64;
   static const int MAX_OVERLAYS = 16;
 
  private:
