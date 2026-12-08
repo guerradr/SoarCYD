@@ -15,7 +15,9 @@ the LCD. Everything runs in the ESP32's internal memory.
 | CYD firmware builds (`cyd2usb`, `cyd2usb_release`) | verified on this PC |
 | Renderer + terrain + glider frame | verified on the PC (image above) |
 | Flight model (Weasel) | verified on the PC: stable glide, symmetric elevator response |
-| On-hardware run (display, touch, S.Bus) | **not yet tested on a board** |
+| Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, 243 KB heap free |
+| DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked |
+| Display image, touch mapping | not verifiable from the serial link; needs eyes on the panel |
 
 There is no board attached to this machine, so hardware behaviour (panel
 inversion, touch mapping, S.Bus wiring) still needs a real CYD.
@@ -47,9 +49,15 @@ Target: CYD2USB (dual-USB CYD), same board as the StickTime CYD port.
 | --- | --- |
 | Display (ST7789, HSPI) | MOSI 13, MISO 12, SCLK 14, CS 15, DC 2, backlight 21 |
 | Touch (XPT2046, VSPI) | SCLK 25, MISO 39, MOSI 32, CS 33, IRQ 36 |
-| S.Bus receiver | signal to GPIO 22, 5 V and GND from the board |
+| DSM2/DSMX satellite | data to GPIO 27, 3.3 V (20 mA max) and GND from the board |
+| S.Bus receiver (fallback) | signal to GPIO 22, 5 V and GND from the board |
 | BOOT button | GPIO 0 (reserved for pause/back) |
 | Speaker | GPIO 26 (not used yet) |
+
+Input priority: DSM2 satellite on GPIO 27, then S.Bus on GPIO 22, then touch.
+The DSM2/DSMX satellite is a 3-wire device (orange = 3.3 V, black = GND,
+grey = data) sending 16-byte packets at 115200 8N1; the decoder publishes AETR
+channels. `PPM_RX_PIN` (GPIO 27) is the shared input, as in the StickTime port.
 
 The S.Bus input is the same proven approach as the StickTime CYD port: the
 ESP32's UART does 100000 baud 8E2 with the line inverted in software, so the
@@ -57,9 +65,11 @@ receiver's signal wire connects directly.
 
 ## Controls
 
-- **S.Bus transmitter** (when a receiver is connected): AETR sticks.
-- **Touch** (fallback): drag the virtual stick in the lower-left area -
-  horizontal = aileron, vertical = elevator. A tap relaunches after a crash.
+- **DSM2/DSMX satellite** (GPIO 27, primary): AETR sticks from the bound TX.
+- **S.Bus transmitter** (GPIO 22, fallback when no satellite packets arrive): AETR sticks.
+- **Touch** (last resort): drag the virtual stick in the lower-left area -
+  horizontal = aileron, vertical = elevator. A tap relaunches after a crash;
+  crashes also auto-relaunch after 2 s.
 
 ## Build and checks
 

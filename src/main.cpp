@@ -8,6 +8,7 @@
 #include "config.h"
 #include "data/glider_data.h"
 #include "data/terrain_data.h"
+#include "host/dsm.h"
 #include "host/sbus.h"
 #include "math3d.h"
 #include "render/glider_view.h"
@@ -28,6 +29,8 @@ static Camera camera;
 static Glider glider;
 static World world;
 static SbusState sbus;
+static dsm_state dsm;
+static const char* inputName = "touch";
 
 static float channels[10] = {0};
 static bool rcValid = false;
@@ -39,7 +42,7 @@ static const float PHYS_DT = 1.0f / 200.0f;
 //------------------------------------------------------------------------------
 static void launch() {
   const Vec3 p(kTerrainCameraX, kTerrainCameraY,
-               terrain.Height(kTerrainCameraX, kTerrainCameraY) + 30.0f);
+               terrain.Height(kTerrainCameraX, kTerrainCameraY) + 40.0f);
   Mat3 rot;  // +X forward
   glider.Relaunch(p, rot, kWeasel.launchSpeed);
   camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
@@ -72,15 +75,26 @@ static void touch_map(int rx, int ry, int* sx, int* sy) {
 
 //------------------------------------------------------------------------------
 static void read_input(bool crashed) {
-  // S.Bus first: when the receiver is present it is the real controller.
+  // DSM2 satellite on GPIO 27 first, then S.Bus on GPIO 22, then touch.
+  DsmPoll(&dsm);
   SbusPoll(&sbus);
-  rcValid = sbus.valid;
   channels[0] = channels[1] = channels[2] = channels[3] = 0.0f;
+  rcValid = false;
+  uint16_t raw[4] = {992, 992, 992, 992};
+  if (dsm.valid) {
+    rcValid = true;
+    inputName = "DSM2";
+    for (int i = 0; i != 4; ++i) raw[i] = dsm.ch[i];
+  } else if (sbus.valid) {
+    rcValid = true;
+    inputName = "S.Bus";
+    for (int i = 0; i != 4; ++i) raw[i] = sbus.ch[i];
+  }
   if (rcValid) {
-    channels[0] = sbus.stick[0] / 1024.0f;   // aileron
-    channels[1] = -sbus.stick[1] / 1024.0f;  // elevator: pull back = nose up
-    channels[3] = sbus.stick[2] / 1024.0f;   // throttle
-    channels[2] = sbus.stick[3] / 1024.0f;   // rudder
+    channels[0] = SbusMap(raw[0]) / 1024.0f;   // aileron
+    channels[1] = -SbusMap(raw[1]) / 1024.0f;  // elevator: pull back = nose up
+    channels[3] = SbusMap(raw[2]) / 1024.0f;   // throttle
+    channels[2] = SbusMap(raw[3]) / 1024.0f;   // rudder
   }
 
   touchActive = false;
@@ -133,7 +147,7 @@ static void draw_hud(float fps, float vario) {
 
   tft.fillRect(SCR_W - 150, 0, 150, 18, bg);
   tft.setTextColor(rcValid ? TFT_GREEN : TFT_YELLOW, bg);
-  tft.drawString(rcValid ? "RC S.Bus" : "touch stick", SCR_W - 146, 2, 2);
+  tft.drawString(inputName, SCR_W - 146, 2, 2);
 
   tft.fillRect(SCR_W - 90, SCR_H - 18, 90, 16, bg);
   tft.setTextColor(TFT_DARKGREY, bg);
@@ -152,7 +166,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.4 ===");
+  Serial.println("=== PicaSim CYD 0.5 ===");
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
@@ -167,6 +181,7 @@ void setup() {
   touch.setRotation(1);
 
   SbusBegin();
+  DsmBegin(PPM_RX_PIN);
 
   display = CreateTftBandDisplay(tft);
   terrain.LoadBaked();
@@ -230,17 +245,26 @@ void loop() {
     tft.fillRect(0, SCR_H / 2 - 20, SCR_W, 44, TFT_BLACK);
     tft.setTextColor(TFT_RED, TFT_BLACK);
     tft.drawCentreString("CRASHED - tap to relaunch", SCR_W / 2, SCR_H / 2 - 8, 2);
+    // With no one at the screen (or a TX in hand) keep the demo flying.
+    static uint32_t crashedSince = 0;
+    if (crashedSince == 0) crashedSince = millis();
+    if (millis() - crashedSince > 2000) {
+      crashedSince = 0;
+      launch();
+    }
   }
 
 #ifdef PICASIM_RELEASE
   // nothing
 #else
   static uint32_t lastLog = 0;
-  if (millis() - lastLog > 5000) {
+  if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u rc %d\n", glider.Body().pos.x,
-                  glider.Body().pos.y, glider.Body().pos.z, glider.Speed(), ESP.getFreeHeap(),
-                  rcValid);
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u | %s frames %u resync %u hi %d ch %u %u %u %u\n",
+                  glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
+                  ESP.getFreeHeap(), inputName, (unsigned)dsm.frames,
+                  (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
+                  dsm.ch[3]);
   }
 #endif
 }
