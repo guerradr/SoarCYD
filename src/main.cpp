@@ -73,6 +73,7 @@ static const uint16_t kPipKey = RGB565(255, 0, 255);  // transparency key
 static uint16_t* pipBuf = nullptr;  // allocated at boot: .bss is the scarce resource
 static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 
+static const char* const kRadioAxisNames[4] = {"AIL", "ELE", "RUD", "THR"};
 static RadioSettings radio;
 static RadioPage radioPage;
 static int radioMapped[4] = {0, 0, 0, 0};  // live channel values for the page
@@ -278,7 +279,13 @@ static void touch_point(int sx, int sy, bool fresh, bool crashed) {
     if (radioPage.IsOpen()) {
       bool changed = false;
       radioPage.Touch(sx, sy, &radio, radioMapped, &changed);
-      if (changed) save_radio();
+      if (changed) {
+        save_radio();
+        const int a = radioPage.Selected();
+        Serial.printf("[radio] %s: ch %u, %s, trim %d\n", kRadioAxisNames[a],
+                      (unsigned)(radio.ch[a] + 1), radio.inv[a] ? "inv" : "normal",
+                      (int)radio.trim[a]);
+      }
       return;
     }
     bool consumed = false;
@@ -308,7 +315,7 @@ static TouchAxes heldAxes = {0.0f, 0.0f};
 // The menu pauses the flight so settings can be changed safely, which means an
 // accidental tap must never leave the game looking frozen: close it again on
 // its own after this long without input.
-static const uint32_t kMenuIdleMs = 10000;
+static const uint32_t kMenuIdleMs = 30000;
 
 //------------------------------------------------------------------------------
 static void read_input(bool crashed) {
@@ -389,6 +396,11 @@ static void update_camera(float dt) {
     camera.Update();
     return;
   }
+  // Chase distance follows the airframe size, so a small slope soarer is not a
+  // speck and a 5 m scale sailplane does not fill the frame.
+  const float radius = GliderRadius(glider);
+  chase.dist = 3.2f + 2.2f * radius;
+  chase.height = 0.55f * chase.dist;
   chase.Update(target, glider.Body().vel, glider.Body().rot.RowX(), dt, &camera);
   camera.fovY = kChaseFov;
 }
@@ -404,6 +416,17 @@ static void render_pip(Renderer& r) {
   const float gliderSpan = 2.0f * GliderRadius(glider) * 0.9f;  // ~wing span
   float yaw, pitch;
   AimAngles(pilotEye, glider.Body().pos, pilotYaw, &yaw, &pitch);
+  // In the chase view the main camera looks along the direction of travel. Aiming
+  // the window the same way keeps both frames consistent: with the window on its
+  // own heading the model appeared at a different world angle, which read as a
+  // different attitude. The offset is clamped so the model stays in frame.
+  if (settings.view == 0) {
+    const float mainYaw = atan2f(camera.forward.y, camera.forward.x);
+    float off = yaw - mainYaw;
+    while (off > 3.14159265f) off -= 6.2831853f;
+    while (off < -3.14159265f) off += 6.2831853f;
+    yaw = mainYaw + ClampToRange(off, -0.35f, 0.35f);
+  }
   const float dist = (glider.Body().pos - pilotEye).Length();
   pc.forward = ForwardFromYawPitch(yaw, pitch);
   pc.up = Vec3(0, 0, 1);
@@ -424,6 +447,9 @@ static void render_pip(Renderer& r) {
 //------------------------------------------------------------------------------
 static void blit_pip(Renderer& r) {
   if (settings.pip != 0) return;
+  // A settings panel owns the whole screen area it needs; the window would
+  // otherwise sit on top of its right-hand column.
+  if (menu.IsOpen() || radioPage.IsOpen()) return;
   // Border first (a frame, not a backing), then the keyed blit over the scene.
   r.FillRect(PIP_X - 1, PIP_Y - 1, PIP_W + 2, 1, RGB565(205, 215, 225));
   r.FillRect(PIP_X - 1, PIP_Y + PIP_H, PIP_W + 2, 1, RGB565(205, 215, 225));

@@ -31,7 +31,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "radio test build failed" }
     & ./pc/radio_test.exe
     if ($LASTEXITCODE -ne 0) { throw "radio setup check failed" }
-    & $zig c++ -std=c++17 -O2 -I src pc/pip_test.cpp src/render/renderer.cpp pc/../src/render/glider_view.cpp src/sim/flight.cpp src/terrain.cpp src/content.cpp -o pc/pip_test.exe
+    & $zig c++ -std=c++17 -O2 -I src pc/pip_test.cpp src/render/renderer.cpp src/render/glider_view.cpp src/sim/flight.cpp src/terrain.cpp src/content.cpp src/ui/radio_page.cpp -o pc/pip_test.exe
     if ($LASTEXITCODE -ne 0) { throw "attitude window test build failed" }
     & ./pc/pip_test.exe
     if ($LASTEXITCODE -ne 0) { throw "attitude window check failed" }

@@ -8,8 +8,11 @@ namespace {
 const int kPanelX = 6, kPanelY = 6, kPanelW = 308, kPanelH = 228;
 const int kTitleX = 14, kTitleY = 12;
 
+// Row layout, left to right: label, channel, INV, live bar, value. The bar used
+// to run under the value text, which is why the numbers looked misplaced.
 const int kRowX = 12, kRowY = 34, kRowW = 296, kRowH = 24, kRowStep = 27;
 const int kRowCount = 4;
+const int kAxisX = 18, kChX = 62, kInvX = 104, kBarX = 182, kBarHalf = 34, kValueRight = 304;
 
 const int kBtnY = 190, kBtnH = 34;
 const int kBtnW = 56, kBtnStep = 59, kBtnX0 = 12;
@@ -97,37 +100,30 @@ void RadioPage::Draw(Renderer& r, const RadioSettings& s, const int mapped[4],
 
   r.FillRect(kPanelX, kPanelY, kPanelW, kPanelH, kPanelBg);
   r.Text(kTitleX, kTitleY, "RADIO SETUP", kTitleCol, 2);
-  r.Text(kTitleX + 150, kTitleY + 4, live ? "live" : "no frames", live ? kTitleCol : kHintCol, 1);
+  r.Text(kTitleX + 168, kTitleY + 4, live ? "live" : "no frames", live ? kTitleCol : kHintCol, 1);
 
   for (int i = 0; i != kRowCount; ++i) {
     const int y = kRowY + i * kRowStep;
     r.FillRect(kRowX, y, kRowW, kRowH, i == sel_ ? kRowSel : kRowBg);
-    r.Text(kRowX + 6, y + 5, kAxisNames[i], kLabelCol, 2);
+    r.Text(kAxisX, y + 5, kAxisNames[i], kLabelCol, 2);
 
     char buf[32];
-    snprintf(buf, sizeof buf, "CH %u", (unsigned)(s.ch[i] + 1));
-    r.Text(kRowX + 64, y + 5, buf, kValueCol, 2);
+    snprintf(buf, sizeof buf, "CH%u", (unsigned)(s.ch[i] + 1));
+    r.Text(kChX, y + 5, buf, kValueCol, 2);
 
-    r.Text(kRowX + 138, y + 5, s.inv[i] ? "INV" : "   ", s.inv[i] ? kInvCol : kHintCol, 2);
+    if (s.inv[i]) r.Text(kInvX, y + 5, "INV", kInvCol, 2);
 
-    // Live position: a bar from the centre plus the number, so the pilot can see
-    // which channel really moves when a stick is moved.
+    // Live position: a bar from the centre, clear of the value text.
     const int v = RadioAxis(s, i, mapped);
-    const int cx = kRowX + 214, half = 60;
-    r.FillRect(cx - half, y + 10, 2, 5, kHintCol);
-    const int len = v * half / 1024;
-    if (len >= 0)
-      r.FillRect(cx, y + 11, len, 3, kBarLift);
-    else
-      r.FillRect(cx + len, y + 11, -len, 3, kBarSink);
+    r.FillRect(kBarX, y + 10, 2, 5, kHintCol);
+    const int len = v * kBarHalf / 1024;
+    if (len > 0)
+      r.FillRect(kBarX, y + 11, len, 3, kBarLift);
+    else if (len < 0)
+      r.FillRect(kBarX + len, y + 11, -len, 3, kBarSink);
 
     snprintf(buf, sizeof buf, "%+5d", v);
-    r.Text(kRowX + kRowW - 44, y + 5, buf, kLabelCol, 2);
-
-    if (i != 3) {
-      snprintf(buf, sizeof buf, "trim %d", (int)s.trim[i]);
-      r.Text(kRowX + 170, y + 5, buf, kHintCol, 1);
-    }
+    r.Text(kValueRight - (int)strlen(buf) * 6 * 2, y + 5, buf, kLabelCol, 2);
   }
 
   for (int i = 0; i != kButtonCount; ++i) {
@@ -137,5 +133,8 @@ void RadioPage::Draw(Renderer& r, const RadioSettings& s, const int mapped[4],
     r.Text(bx + (kBtnW - w) / 2, kBtnY + 10, kButtonText[i], kLabelCol, 2);
   }
 
-  r.Text(kRowX, kBtnY - 16, "tap a row, then a button. TRIM centres all three sticks.", kHintCol, 1);
+  char hint[64];
+  snprintf(hint, sizeof hint, "tap a row, then a button   trim AIL %d ELE %d RUD %d",
+           (int)s.trim[0], (int)s.trim[1], (int)s.trim[2]);
+  r.Text(kRowX, kBtnY - 18, hint, kHintCol, 1);
 }

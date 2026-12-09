@@ -110,12 +110,17 @@ float GliderRadius(const Glider& g) {
   return 0.5f * sqrtf(len * len + span * span);
 }
 
-// A dark patch on the ground under the glider.
+// A dark patch on the ground under the glider: a height cue, not a slab. It is
+// skipped when the model is on the ground (a crash left a hard black square) and
+// fades out as it climbs.
 void DrawGliderShadow(Renderer& r, const Glider& g, const Terrain& terrain) {
   const Vec3 p = g.Body().pos;
+  const float agl = p.z - terrain.Height(p.x, p.y);
+  if (agl < 0.8f || agl > 60.0f) return;
+  const float fade = agl < 6.0f ? (agl - 0.8f) / 5.2f : 1.0f;
   const float h = terrain.Height(p.x, p.y) + 0.25f;
-  const float s = 1.2f;
-  const uint16_t c = RGB565(24, 40, 22);
+  const float s = 0.9f;
+  const uint16_t c = fade < 0.5f ? RGB565(20, 34, 20) : RGB565(30, 50, 26);
   const int i0 = r.AddVertex(Vec3(p.x - s, p.y - s, h));
   const int i1 = r.AddVertex(Vec3(p.x + s, p.y - s, h));
   const int i2 = r.AddVertex(Vec3(p.x + s, p.y + s, h));

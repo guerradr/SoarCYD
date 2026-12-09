@@ -93,10 +93,13 @@ inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
 void DrawSun(Renderer& r, const Camera& cam) {
   const Vec3 sr(cam.view.r0.x, cam.view.r0.y, cam.view.r0.z);
   const Vec3 su(cam.view.r1.x, cam.view.r1.y, cam.view.r1.z);
-  // Farthest (halo) first in distance as well as in draw order: with 16-bit
-  // depth at 420 m the buffer resolves about 11 m, so a metre of separation is
-  // not enough on its own - the rings are also drawn far to near.
-  static const float kDist[3] = {424.0f, 422.0f, 420.0f};
+  // Farthest (halo) first in distance as well as in draw order. The depth buffer
+  // stores 1/z scaled by 16384, so at 420 m ONE unit is about 11 m: separating
+  // the discs by 2 m put them all on the same integer depth, the core lost the
+  // test against the mid disc (which is why mid-coloured specks appeared inside
+  // the core) and the duplicate copy below was rejected outright. 11 m apart is
+  // one unit, so 442 / 431 / 420 resolve cleanly.
+  static const float kDist[3] = {442.0f, 431.0f, 420.0f};
   static const float kRad[3] = {30.0f, 20.0f, 10.5f};  // radii overlap by ~1.5 m
   static const uint16_t kCol[3] = {RGB565(96, 130, 190), RGB565(210, 190, 120),
                                    RGB565(255, 244, 190)};
@@ -110,8 +113,11 @@ void DrawSun(Renderer& r, const Camera& cam) {
   for (int k = 2; k >= 0; --k) {  // halo first, then mid, then the core
     const Vec3 base = cam.pos + kSunDir * kDist[k];
     const float shift = 2.0f * kDist[k] / focal;  // two pixels, in metres
+    // Offset diagonally: a horizontal crack needs a vertical offset and a
+    // vertical seam (the fan has edges at 90 and 270 degrees) needs a sideways
+    // one, so the copy moves two pixels down AND two across.
     for (int copy = 0; copy != 2; ++copy) {
-      const Vec3 centre = base - su * (shift * copy);
+      const Vec3 centre = base - su * (shift * copy) + sr * (shift * copy);
       const float ro = kRad[k];
       int outer[kSeg];
       for (int i = 0; i != kSeg; ++i) {
@@ -122,6 +128,21 @@ void DrawSun(Renderer& r, const Camera& cam) {
       for (int i = 0; i != kSeg; ++i)
         r.AddTriangle(ci, outer[i], outer[(i + 1) % kSeg], kCol[k]);
     }
+  }
+
+  // The fan meets at a single apex vertex, and the column through it can stay
+  // uncovered for a pixel or two - the last of the vertical line the owner saw.
+  // A small core-coloured patch over the centre closes it; nothing else is near
+  // enough to be hidden by it.
+  {
+    const Vec3 centre = cam.pos + kSunDir * kDist[2];
+    const float halfMetres = 2.0f * kDist[2] / focal;  // two pixels
+    const int a = r.AddVertex(centre - sr * halfMetres - su * halfMetres);
+    const int b = r.AddVertex(centre + sr * halfMetres - su * halfMetres);
+    const int c2 = r.AddVertex(centre + sr * halfMetres + su * halfMetres);
+    const int d = r.AddVertex(centre - sr * halfMetres + su * halfMetres);
+    r.AddTriangle(a, b, c2, kCol[2]);
+    r.AddTriangle(a, c2, d, kCol[2]);
   }
 }
 

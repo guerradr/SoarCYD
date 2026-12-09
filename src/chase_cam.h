@@ -15,8 +15,10 @@ struct ChaseCam {
   static constexpr float kYawRate = 2.5f;   // 1/s, exponential smoothing
   static constexpr float kPosRate = 6.0f;   // 1/s
   static constexpr float kPitch = 0.26f;    // ~15 degrees down
-  static constexpr float kDist = 7.0f;      // metres behind the glider
-  static constexpr float kHeight = 3.5f;    // metres above it
+  // Distance is a member so it can follow the model's size: a 0.9 m Weasel at
+  // 7 m was a speck, while a 5 m ASW15 at the same distance fills the frame.
+  float dist = 4.2f;    // metres behind the glider (set per plane)
+  float height = 2.3f;  // metres above it
 
   // Heading to use: the horizontal velocity, or the nose when too slow.
   static float TravelYaw(const Vec3& vel, const Vec3& nose) {
@@ -56,7 +58,7 @@ struct ChaseCam {
     yaw += AngleDelta(target, yaw) * Blend(kYawRate, dt);
 
     const Vec3 heading(cosf(yaw), sinf(yaw), 0.0f);
-    const Vec3 want = bodyPos - heading * kDist + Vec3(0, 0, kHeight);
+    const Vec3 want = bodyPos - heading * dist + Vec3(0, 0, height);
     cam->pos += (want - cam->pos) * Blend(kPosRate, dt);
     cam->forward = Vec3(heading.x * cosf(kPitch), heading.y * cosf(kPitch), -sinf(kPitch));
     cam->up = Vec3(0, 0, 1);

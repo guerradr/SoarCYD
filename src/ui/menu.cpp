@@ -139,7 +139,7 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
 
   static const char* const kLabels[kRowCount] = {
       "PLANE", "VIEW", "ATTITUDE", "SCENERY", "WIND",
-      "TURB",  "EXPO", "TX ELEV",  "RESET",   "RESUME"};
+      "TURB",  "EXPO", "RADIO",   "RESET",   "RESUME"};
   for (int i = 0; i != kRowCount; ++i)
     r.Text(kLabelX, kRowY + i * kRowStep + 3, kLabels[i], kLabelCol, kTextScale);
 

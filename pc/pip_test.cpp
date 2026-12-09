@@ -6,6 +6,7 @@
 //   P3 the model is still drawn at 8 m and at 250 m
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "../src/cameras.h"
 #include "../src/content.h"
@@ -13,6 +14,7 @@
 #include "../src/data/weasel_model.h"
 #include "../src/render/glider_view.h"
 #include "../src/render/renderer.h"
+#include "../src/ui/radio_page.h"
 #include "../src/sim/flight.h"
 
 static int gFail = 0;
@@ -182,6 +184,61 @@ int main() {
     printf("P4 mesh is shaded top/bottom and marks both tips: %s  %s\n", p4 ? "PASS" : "FAIL", buf);
     if (!p4) ++gFail;
   }
+  // P5: the radio page must fit inside the overlay budget together with a HUD,
+  // wind vane and attitude-window frame. At 48 the buttons were dropped without
+  // any error, which is exactly what the owner saw.
+  {
+    Renderer rr;
+    const Vec3 eye(0, 0, 1.65f);
+    Camera c = Camera();
+    c.pos = eye;
+    c.forward = Vec3(1, 0, 0);
+    c.up = Vec3(0, 0, 1);
+    c.fovY = 0.9f;
+    c.Update();
+    rr.Begin(c, nullptr);
+    for (int i = 0; i != 22; ++i) rr.FillRect(i, 0, 2, 2, 0xFFFF);  // HUD stand-ins
+    RadioSettings radio;
+    const int mapped[4] = {0, 0, 0, 0};
+    RadioPage page;
+    page.Open();
+    page.Draw(rr, radio, mapped, true);
+    const int used = rr.OverlaysUsed();
+    const bool p5 = used < Renderer::MAX_OVERLAYS && used > 30;
+    snprintf(buf, sizeof buf, "%d overlays used of %d", used, Renderer::MAX_OVERLAYS);
+    printf("P5 radio page fits the overlay budget: %s  %s\\n", p5 ? "PASS" : "FAIL", buf);
+    if (!p5) ++gFail;
+  }
+
+  // P6: the airframe is drawn nose-first. The fin is the tall part and the tail
+  // must be behind the centre of mass (x is forward), so the mean x of the
+  // tallest vertices has to be negative - both models were reversed until this.
+  {
+    bool ok = true;
+    char detail[120];
+    detail[0] = 0;
+    for (int p = 0; p != PlaneCount(); ++p) {
+      const MeshView& m = PlaneMesh(p);
+      float zmax = -1e9f;
+      for (int i = 0; i != m.vertCount; ++i) zmax = fmaxf(zmax, m.verts[i][2] * 0.001f);
+      float sx = 0.0f;
+      int n = 0;
+      for (int i = 0; i != m.vertCount; ++i) {
+        if (m.verts[i][2] * 0.001f >= 0.85f * zmax) {
+          sx += m.verts[i][0] * 0.001f;
+          ++n;
+        }
+      }
+      const float finX = n ? sx / n : 1.0f;
+      if (finX >= 0.0f) ok = false;
+      char one[40];
+      snprintf(one, sizeof one, "%s fin x %+.2f  ", PlaneInfo(p).name, finX);
+      if (strlen(detail) + strlen(one) < sizeof detail) strcat(detail, one);
+    }
+    printf("P6 model is drawn nose-first: %s  %s\n", ok ? "PASS" : "FAIL", detail);
+    if (!ok) ++gFail;
+  }
+
   printf(gFail == 0 ? "OK: attitude window checks passed\n" : "FAILED %d check(s)\n", gFail);
   return gFail == 0 ? 0 : 1;
 }

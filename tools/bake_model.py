@@ -160,6 +160,20 @@ def main():
     if "--prefix" in sys.argv:
         prefix = sys.argv[sys.argv.index("--prefix") + 1]
     world = [(v[2] * scale, -v[0] * scale, v[1] * scale * height) for v in verts]
+
+    # Orientation check: the fin is the tall part of the airframe, and the tail
+    # has to be behind the centre of mass (x is forward), so the tallest
+    # vertices must sit at negative x. If they do not, the model is drawn flying
+    # backwards - which is exactly what the ASW15 did until this was added.
+    zs = sorted(v[2] for v in world)
+    zcut = zs[int(len(zs) * 0.85)] if zs else 0.0
+    tall = [v for v in world if v[2] >= zcut]
+    fin_x = sum(v[0] for v in tall) / max(1, len(tall))
+    flipx = "--flipx" in sys.argv
+    print("fin centroid x %.3f m (negative is correct: x is forward)%s" %
+          (fin_x, ", flipping" if flipx else ""))
+    if flipx:
+        world = [(-v[0], v[1], v[2]) for v in world]
     xs = [v[0] for v in world]
     ys = [v[1] for v in world]
     zs = [v[2] for v in world]

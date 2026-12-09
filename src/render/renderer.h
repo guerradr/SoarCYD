@@ -83,6 +83,10 @@ class Renderer {
   int NumVertices() const { return nv_; }
   int DroppedTriangles() const { return dropped_; }
   int ClippedTriangles() const { return nc_; }
+  // Overlays queued this frame. If this reaches MAX_OVERLAYS the tail of the
+  // list is silently dropped, which is how the radio buttons and the lower menu
+  // rows vanished; tests assert the budget is never reached.
+  int OverlaysUsed() const { return no_; }
   // Time split of the last Flush(), for the performance budget. Zero on hosts
   // without micros().
   uint32_t RasterUs() const { return rasterUs_; }
@@ -109,7 +113,10 @@ class Renderer {
   static const int MAX_VERTS = 1300;
   static const int MAX_TRIS = 1400;
   static const int MAX_CLIPPED = 64;
-  static const int MAX_OVERLAYS = 48;
+  // The radio page plus the HUD, wind vane and attitude-window frame needs about
+  // 70. At 48 the tail of the list was silently dropped, which is why the radio
+  // buttons and the lower menu rows disappeared.
+  static const int MAX_OVERLAYS = 96;
 
  private:
   struct STri {
