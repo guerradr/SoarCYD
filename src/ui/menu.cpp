@@ -13,11 +13,12 @@ const char* const kTurbulenceNames[3] = {"Off", "Low", "High"};
 const char* const kExpoNames[3] = {"0 %", "35 %", "60 %"};
 const char* const kViewNames[2] = {"Chase", "Pilot"};
 const char* const kPipNames[2] = {"On", "Off"};
+const char* const kTxElevNames[2] = {"Normal", "Inverted"};
 
 namespace {
-const int kRowCount = 9;
+const int kRowCount = 10;
 const int kPanelX = 46, kPanelY = 12, kPanelW = 228, kPanelH = 222;
-const int kRowX = 52, kRowY = MenuLayout::kRowY, kRowW = 216, kRowH = 19;
+const int kRowX = 52, kRowY = MenuLayout::kRowY, kRowW = 216, kRowH = 18;
 const int kRowStep = MenuLayout::kRowStep;
 const int kTextScale = 2;  // char cell 12x14
 const int kLabelX = 58, kValueRight = 262;
@@ -101,11 +102,15 @@ int Menu::Touch(int x, int y, Settings* s, bool* consumed) {
       action = kMenuExpo;
       break;
     case 7:
-      *s = Settings();
-      action = kMenuReset | kMenuPlane | kMenuScenery | kMenuWind | kMenuTurbulence |
-               kMenuExpo | kMenuView | kMenuPip;
+      s->txElev = (s->txElev + 1) % 2;
+      action = kMenuTxElev;
       break;
     case 8:
+      *s = Settings();
+      action = kMenuReset | kMenuPlane | kMenuScenery | kMenuWind | kMenuTurbulence |
+               kMenuExpo | kMenuView | kMenuPip | kMenuTxElev;
+      break;
+    case 9:
       open_ = false;
       break;
   }
@@ -133,9 +138,9 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
     r.Text(kValueRight - (int)strlen(best) * 6, kPanelY + 10, best, kHintCol, 1);
   }
 
-  static const char* const kLabels[kRowCount] = {"PLANE", "VIEW",    "ATTITUDE",
-                                                 "SCENERY", "WIND",  "TURBULENCE",
-                                                 "EXPO",    "RESET", "RESUME"};
+  static const char* const kLabels[kRowCount] = {
+      "PLANE", "VIEW", "ATTITUDE", "SCENERY", "WIND",
+      "TURB",  "EXPO", "TX ELEV",  "RESET",   "RESUME"};
   for (int i = 0; i != kRowCount; ++i)
     r.Text(kLabelX, kRowY + i * kRowStep + 3, kLabels[i], kLabelCol, kTextScale);
 
@@ -161,6 +166,9 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
   ValueText(buf, sizeof buf, '<', kExpoNames[s.expo]);
   RightText(r, kRowY + 6 * kRowStep + 3, buf, kValueCol);
 
-  RightText(r, kRowY + 7 * kRowStep + 3, "defaults", kHintCol);
-  RightText(r, kRowY + 8 * kRowStep + 3, "flying", kHintCol);
+  ValueText(buf, sizeof buf, '<', kTxElevNames[ClampToRange(s.txElev, 0, 1)]);
+  RightText(r, kRowY + 7 * kRowStep + 3, buf, kValueCol);
+
+  RightText(r, kRowY + 8 * kRowStep + 3, "defaults", kHintCol);
+  RightText(r, kRowY + 9 * kRowStep + 3, "flying", kHintCol);
 }

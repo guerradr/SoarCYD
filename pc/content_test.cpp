@@ -154,10 +154,12 @@ int main() {
   menu.Touch(150, Row(5), &s, &consumed);  // TURBULENCE
   menu.Touch(150, Row(6), &s, &consumed);  // EXPO
   const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
-  action = menu.Touch(150, Row(7), &s, &consumed);  // RESET
+  action = menu.Touch(150, Row(7), &s, &consumed);  // TX ELEV
+  const bool txCycled = (action & kMenuTxElev) != 0 && s.txElev == 0;
+  action = menu.Touch(150, Row(8), &s, &consumed);  // RESET
   const bool reset = s.plane == 0 && s.view == 0 && s.pip == 0 && s.scenery == 0 && s.wind == 2 &&
-                     s.turbulence == 1 && s.expo == 1 && (action & kMenuReset);
-  menu.Touch(150, Row(8), &s, &consumed);  // RESUME
+                     s.turbulence == 1 && s.expo == 1 && s.txElev == 1 && (action & kMenuReset);
+  menu.Touch(150, Row(9), &s, &consumed);  // RESUME
   const bool closed = !menu.IsOpen();
   // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0.
   menu.SetOpen(true);
@@ -171,22 +173,25 @@ int main() {
   menu.Touch(150, Row(2), &s, &consumed);
   menu.Touch(150, Row(2), &s, &consumed);
   const bool wrapped = s.plane == 0 && s.view == 0 && s.pip == 0;
-  snprintf(buf, sizeof buf, "open %d, plane %d, view %d, pip %d, all %d, reset %d, close %d, wrap %d",
-           opened, planeCycled, viewCycled, pipCycled, allCycled, reset, closed, wrapped);
+  snprintf(buf, sizeof buf,
+           "open %d, plane %d, view %d, pip %d, all %d, tx %d, reset %d, close %d, wrap %d",
+           opened, planeCycled, viewCycled, pipCycled, allCycled, txCycled, reset, closed,
+           wrapped);
   Check("C5 menu opens, cycles, resets, closes, wraps",
-        opened && planeCycled && viewCycled && pipCycled && allCycled && reset && closed && wrapped,
+        opened && planeCycled && viewCycled && pipCycled && allCycled && txCycled && reset &&
+            closed && wrapped,
         buf);
 
   // C5b: every row must be inside the panel and report its own action.
   {
     bool okRows = true;
-    for (int row = 0; row != 9; ++row) {
+    for (int row = 0; row != 10; ++row) {
       Menu m;
       m.SetOpen(true);
       Settings r;
       bool c = false;
       const int a = m.Touch(150, Row(row), &r, &c);
-      const bool expectChange = row != 8;
+      const bool expectChange = row != 9;
       if (!c) okRows = false;
       if (expectChange != (a != kMenuNone)) okRows = false;
     }

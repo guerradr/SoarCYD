@@ -142,6 +142,7 @@ static void load_settings() {
   settings.expo = prefs.getUChar("expo", settings.expo);
   settings.view = prefs.getUChar("view", settings.view);
   settings.pip = prefs.getUChar("pip", settings.pip);
+  settings.txElev = prefs.getUChar("txelev", settings.txElev);
   score.best = (float)prefs.getUShort("best", 0);
   // Guard against a stale or hand-edited NVS blob.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
@@ -151,6 +152,7 @@ static void load_settings() {
   settings.expo = ClampToRange(settings.expo, 0, 2);
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
+  settings.txElev = ClampToRange(settings.txElev, 0, 1);
 }
 
 //------------------------------------------------------------------------------
@@ -162,6 +164,7 @@ static void save_settings() {
   prefs.putUChar("expo", (uint8_t)settings.expo);
   prefs.putUChar("view", (uint8_t)settings.view);
   prefs.putUChar("pip", (uint8_t)settings.pip);
+  prefs.putUChar("txelev", (uint8_t)settings.txElev);
   prefs.putUShort("best", (uint16_t)(score.best + 0.5f));
 }
 
@@ -188,6 +191,7 @@ static void apply_settings(int action) {
   settings.expo = ClampToRange(settings.expo, 0, 2);
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
+  settings.txElev = ClampToRange(settings.txElev, 0, 1);
   if (action & (kMenuScenery | kMenuReset)) terrain.SetStyle(settings.scenery);
   if (action & (kMenuScenery | kMenuWind | kMenuTurbulence | kMenuReset)) init_world();
   if (action & (kMenuPlane | kMenuReset)) {
@@ -200,11 +204,11 @@ static void apply_settings(int action) {
     chase.Reset(camera);
   }
   save_settings();
-  Serial.printf("[menu] plane %s, view %s, attitude %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
+  Serial.printf("[menu] plane %s, view %s, attitude %s, tx elev %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
                 PlaneInfo(settings.plane).name, kViewNames[settings.view],
-                kPipNames[settings.pip], Terrain::StyleAt(settings.scenery).name,
-                kWindSpeeds[settings.wind], kTurbulenceLevels[settings.turbulence],
-                kExpoLevels[settings.expo]);
+                kPipNames[settings.pip], kTxElevNames[settings.txElev],
+                Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
+                kTurbulenceLevels[settings.turbulence], kExpoLevels[settings.expo]);
 }
 
 //------------------------------------------------------------------------------
@@ -246,7 +250,6 @@ static void touch_point(int sx, int sy, bool fresh, bool crashed) {
 
 static bool heldStick = false;  // synthetic finger held down (serial tool)
 static TouchAxes heldAxes = {0.0f, 0.0f};
-static bool rcElevFlipped = false;  // serial 'E': reverse a reversed TX
 
 // The menu pauses the flight so settings can be changed safely, which means an
 // accidental tap must never leave the game looking frozen: close it again on
@@ -273,10 +276,9 @@ static void read_input(bool crashed) {
   if (rcValid) {
     const float expo = kExpoLevels[settings.expo];
     channels[0] = -SbusMap(raw[0]) / 1024.0f;  // aileron
-    // The model wants a negative channel for "nose up", so the pilot's up maps
-    // through StickElevator. `rcElevFlipped` reverses a TX whose elevator
-    // channel is already reversed (serial 'E').
-    channels[1] = StickElevator((rcElevFlipped ? -1.0f : 1.0f) * SbusMap(raw[1]) / 1024.0f);
+    // The model wants a negative channel for "nose up" (see StickElevator), and
+    // the TX ELEV setting flips a radio whose elevator channel is reversed.
+    channels[1] = StickElevatorTx(SbusMap(raw[1]) / 1024.0f, settings.txElev == 1);
     channels[3] = SbusMap(raw[2]) / 1024.0f;   // throttle
     channels[2] = SbusMap(raw[3]) / 1024.0f;   // rudder
     // Expo: finer near centre, full throw at the ends.
@@ -603,8 +605,8 @@ void loop() {
       }
     }
     if (c == 'E') {
-      rcElevFlipped = !rcElevFlipped;
-      Serial.printf("[input] RC elevator %s\n", rcElevFlipped ? "reversed" : "normal");
+      settings.txElev = (settings.txElev + 1) % 2;
+      apply_settings(kMenuTxElev);
     }
     if (c == 'X') {
       heldStick = false;

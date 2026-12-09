@@ -20,6 +20,13 @@ constexpr float kElevatorRate = 0.65f;
 
 inline float StickElevator(float up) { return -up * kElevatorRate; }
 
+// Transmitter elevator direction. A radio whose elevator channel is reversed
+// sends "pull back" as a falling value, so the sim has to flip it before the
+// model's own convention is applied. `inverted` is the TX ELEV menu setting.
+inline float StickElevatorTx(float stickUp, bool inverted) {
+  return StickElevator(inverted ? -stickUp : stickUp);
+}
+
 // Virtual stick from a touch point on the panel. Right is positive aileron
 // (roll right), up is positive elevator (climb): the two axes the touch stick
 // had backwards in v0.18.

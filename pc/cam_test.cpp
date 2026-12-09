@@ -290,6 +290,20 @@ int main() {
     if (!e7) ++gFail;
   }
 
+  // --- E8: transmitter elevator direction --------------------------------
+  {
+    // The TX ELEV setting flips the raw channel before the model's own
+    // convention, and both settings must still mean "up = climb" for the pilot.
+    const float normal = StickElevatorTx(1.0f, false);   // standard radio
+    const float inverted = StickElevatorTx(1.0f, true);  // reversed radio
+    const float invertedDown = StickElevatorTx(-1.0f, true);
+    const bool e8 = normal < 0.0f && inverted > 0.0f && invertedDown < 0.0f &&
+                    fabsf(fabsf(normal) - kElevatorRate) < 1e-6f &&
+                    fabsf(fabsf(inverted) - kElevatorRate) < 1e-6f;
+    printf("E8 TX elevator direction flips the channel  %s\n", e8 ? "PASS" : "FAIL");
+    if (!e8) ++gFail;
+  }
+
   printf(gFail == 0 ? "OK: chase camera checks passed\n" : "FAILED %d check(s)\n",
          gFail);
   return gFail == 0 ? 0 : 1;
