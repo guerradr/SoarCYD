@@ -86,6 +86,9 @@ class Renderer {
   // Time split of the last Flush(), for the performance budget. Zero on hosts
   // without micros().
   uint32_t RasterUs() const { return rasterUs_; }
+  // Pixels the depth test accepted vs rejected last frame: the overdraw ratio.
+  uint32_t RasterPassed() const { return passed_; }
+  uint32_t RasterRejected() const { return rejected_; }
   uint32_t PushUs() const { return pushUs_; }
 
   // Overlays drawn on top of the 3D image inside the bands (no flicker).
@@ -127,6 +130,9 @@ class Renderer {
 
   void AddOverlay(Overlay& o);
   void DrawOverlays(uint16_t* colourBuf, int bandY, int bandH);
+  // Orders the frame's triangles nearest-first so the depth test can reject
+  // occluded pixels early. Called at the start of Flush().
+  void SortNearFirst();
   // Target size of the current frame (the screen, or a small offscreen patch).
   int w_ = SCR_W, h_ = SCR_H, bandH_ = BAND_HEIGHT;
   uint16_t* out_ = nullptr;  // offscreen destination, or null for the display
@@ -151,6 +157,7 @@ class Renderer {
   int nv_ = 0, nt_ = 0, nc_ = 0, no_ = 0;
   int dropped_ = 0;
   uint32_t rasterUs_ = 0, pushUs_ = 0;
+  uint32_t passed_ = 0, rejected_ = 0;
   bool wireframe_ = false;
   BandSpanFn bgFn_ = nullptr;
   void* bgCtx_ = nullptr;

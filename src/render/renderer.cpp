@@ -317,6 +317,7 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
       float v = invw * 16384.0f;
       const uint16_t d = (uint16_t)(v < 0.0f ? 0.0f : (v > 65535.0f ? 65535.0f : v));
       if (d > dep[x]) {
+        ++passed_;
         dep[x] = d;
         // Clamp, do not mask: interpolating at a triangle edge can push a
         // channel one step past its maximum, and masking would wrap it to
@@ -327,6 +328,8 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
         col[x] = (uint16_t)(((rr < 0 ? 0 : (rr > 31 ? 31 : rr)) << 11) |
                             ((gg < 0 ? 0 : (gg > 63 ? 63 : gg)) << 5) |
                             (bb2 < 0 ? 0 : (bb2 > 31 ? 31 : bb2)));
+      } else {
+        ++rejected_;
       }
       invw += invwStep;
       r += rStep;
@@ -542,12 +545,55 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
 }
 
 //==============================================================================
+// Insertion sort, nearest first, on the depth key each triangle already carries
+// (the sum of its vertices' inverse w). In place: no extra buffer, and the
+// lists are a few hundred entries, so an O(n^2) sort costs well under a
+// millisecond and saves far more than that in rejected pixels.
+void Renderer::SortNearFirst() {
+  for (int i = 1; i < nt_; ++i) {
+    const STri t = tris_[i];
+    const float key = sv_[t.v[0]].invw + sv_[t.v[1]].invw + sv_[t.v[2]].invw;
+    int j = i - 1;
+    while (j >= 0) {
+      const STri& o = tris_[j];
+      const float ok = sv_[o.v[0]].invw + sv_[o.v[1]].invw + sv_[o.v[2]].invw;
+      if (ok >= key) break;
+      tris_[j + 1] = tris_[j];
+      --j;
+    }
+    tris_[j + 1] = t;
+  }
+  for (int i = 1; i < nc_; ++i) {
+    const CTri t = clipped_[i];
+    const float key = t.s[0].invw + t.s[1].invw + t.s[2].invw;
+    int j = i - 1;
+    while (j >= 0) {
+      const CTri& o = clipped_[j];
+      if (o.s[0].invw + o.s[1].invw + o.s[2].invw >= key) break;
+      clipped_[j + 1] = clipped_[j];
+      --j;
+    }
+    clipped_[j + 1] = t;
+  }
+}
+
+//==============================================================================
 void Renderer::Flush() {
   // One band buffer serves both targets: a screen band is SCR_W * BAND_HEIGHT
   // words and an offscreen target may not exceed that (asserted by callers).
   static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
   static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
   rasterUs_ = pushUs_ = 0;
+  passed_ = rejected_ = 0;
+
+  // Near-to-far ordering. With a depth buffer the result is identical, but the
+  // depth test then rejects occluded pixels before their colour is computed,
+  // which is where the per-pixel cost goes when a slope covers the screen.
+  {
+    const uint32_t t0 = FlushNowUs();
+    SortNearFirst();
+    rasterUs_ += FlushNowUs() - t0;
+  }
 
   // Horizon row: where a horizontal view ray projects. This camera has no
   // roll, so the horizon is a single row. Everything below it is ground.
@@ -585,12 +631,22 @@ void Renderer::Flush() {
 
     for (int i = 0; i != nt_; ++i) {
       const STri& t = tris_[i];
+      const RenderSVert& a = sv_[t.v[0]];
+      const RenderSVert& b = sv_[t.v[1]];
+      const RenderSVert& c = sv_[t.v[2]];
+      // Band cull before the setup: RasteriseTriangle spends a few hundred
+      // cycles on edges, three sqrtf and divisions, and repeating that for the
+      // 14 bands a small triangle never touches was the rasteriser's largest
+      // cost. Six comparisons here skip all of it.
+      if (Maximum(a.y, Maximum(b.y, c.y)) < (float)bandY) continue;
+      if (Minimum(a.y, Minimum(b.y, c.y)) >= (float)(bandY + bandH_)) continue;
       const uint16_t colours[3] = {vcol_[t.v[0]], vcol_[t.v[1]], vcol_[t.v[2]]};
-      RasteriseTriangle(sv_[t.v[0]], sv_[t.v[1]], sv_[t.v[2]], colours, colour, depthBuf, bandY,
-                        bandH_);
+      RasteriseTriangle(a, b, c, colours, colour, depthBuf, bandY, bandH_);
     }
     for (int i = 0; i != nc_; ++i) {
       const CTri& t = clipped_[i];
+      if (Maximum(t.s[0].y, Maximum(t.s[1].y, t.s[2].y)) < (float)bandY) continue;
+      if (Minimum(t.s[0].y, Minimum(t.s[1].y, t.s[2].y)) >= (float)(bandY + bandH_)) continue;
       RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, bandH_);
     }
 

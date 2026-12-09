@@ -732,7 +732,7 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f flush %.1f (raster %.1f push %.1f pip %.1f) in %.1f loop %.1f ms\n",
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f flush %.1f (raster %.1f push %.1f pip %.1f) in %.1f loop %.1f ms | z %u/%u\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
                   ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL), fps, inputName, (unsigned)dsm.frames,
                   (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
@@ -748,7 +748,8 @@ void loop() {
                   timedFrames ? pushUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? pipUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? inputUs / 1000.0f / timedFrames : 0.0f,
-                  timedFrames ? loopUs / 1000.0f / timedFrames : 0.0f);
+                  timedFrames ? loopUs / 1000.0f / timedFrames : 0.0f,
+                  (unsigned)renderer.RasterPassed(), (unsigned)renderer.RasterRejected());
     buildUs = flushUs = rasterUs = pushUs = pipUs = inputUs = loopUs = 0;
     timedFrames = 0;
   }
