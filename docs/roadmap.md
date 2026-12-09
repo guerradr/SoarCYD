@@ -412,5 +412,45 @@ Verification (all numeric):
   pilot view 18 fps (the wider lens covers more terrain, so the raster costs
   more and the window is off).
 
+## 11. v0.21: thermals, sink, and a score
+
+The sky used to be dead air away from the ridge, so leaving the slope was
+strictly a mistake. Now:
+
+- **Thermals** (`src/thermals.h`): four columns per site from a fixed table (so
+  the field is deterministic and testable), each a Gaussian core of 3 - 4.5 m/s
+  with a **ring of sink** around it at 2.2 radii (0.75 m/s), because the air
+  that feeds a core has to come down somewhere. The vertical profile is measured
+  above ground: nothing at the surface, full strength above 15 m AGL, tapering
+  out over the top 35 % of the column (tops 205 - 320 m). Columns drift with the
+  wind at 55 % of its speed and wrap inside a 420 m box, so there is always air
+  to find downwind.
+- Positions are downwind of each ridge (x 95 - 265 m), spread along it, so
+  leaving the slope is a real choice rather than a mistake.
+- `World` gained `const ThermalField* thermals`; `WindAt` adds `Lift(pos, agl)`.
+  AGL is now computed even when there is no terrain pointer, which is also a
+  latent bug fix (thermals measured nothing on flat ground before).
+- **HUD**: `CORE` in green when the air under the model is rising faster than
+  1.2 m/s, `SINK` in orange below -0.8 m/s - the vario alone does not tell you
+  whether *the air* is rising or the model is just trading height for speed.
+- **Score** (`src/score.h`): the clock starts with the throw and stops on
+  impact; best time is stored in NVS and shown in the HUD line (`T 1:23 best
+  2:05`), in the settings panel title, and in the crash message (`CRASHED 1:23
+  BEST 2:05`, green for a record).
+
+Verification:
+- `pc/soar_test.cpp` S1: core +4.13 m/s, ring -0.72, dead air outside (exactly
+  0.000 at 5 radii); S2: dead at the surface, 1.38 m/s at 5 m AGL, dead above
+  the top; S3: drift 3.30 m/s = 55 % of a 6 m/s wind, wraps inside 420 m;
+  S4: with the slope's lift disabled, a thermal under the flight path turns a
+  pure descent into +10.5 m over 25 s; S5: clock runs only while flying, keeps
+  the best, formats 125 s as 2:05.
+- Device: `[thermal]` lines for four columns (r 20 - 32 m, core 3.1 - 4.1 m/s,
+  top 205 - 320 m); a 48 s flight logged `[score] flight 48 s, best 48 s NEW
+  BEST`; after a reset the boot line read `[score] best 48 s loaded from NVS`;
+  a dump shows the new HUD timer line (175 white pixels in its box).
+- Cost: unchanged frame rate (thermals are 4 expf calls per frame).
+
+
 
 

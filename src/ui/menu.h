@@ -55,7 +55,7 @@ class Menu {
   // virtual stick or the relaunch).
   int Touch(int x, int y, Settings* s, bool* consumed);
 
-  void Draw(Renderer& r, const Settings& s) const;
+  void Draw(Renderer& r, const Settings& s, float bestTime = -1.0f) const;
 
  private:
   bool open_ = false;

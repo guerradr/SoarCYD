@@ -95,11 +95,16 @@ Switch views with the **VIEW** row in SETUP, or `V` on the serial console.
 | Ridge | 13 m/s | 1.6x span, 1.9x mass: floats, needs a firm throw |
 | Micro | 9 m/s | small and light, agile, leaves the slope easily |
 
-| Site | Summit | Slope at the launch | Look |
-| --- | --- | --- | --- |
-| Meadow | 70 m | 38.7 deg | green rolling hill, 6 trees |
-| Alpine | 100 m | 48.8 deg | snow-capped peak, deeper blue sky |
-| Coast | 48 m | 26.7 deg | low, wide, most trees |
+| Site | Summit | Slope at the launch | Look | Thermals |
+| --- | --- | --- | --- | --- |
+| Meadow | 70 m | 38.7 deg | green rolling hill, 6 trees | 4 columns, 3.0-4.1 m/s |
+| Alpine | 100 m | 48.8 deg | snow-capped peak, deeper blue sky | 4 columns, up to 4.4 m/s |
+| Coast | 48 m | 26.7 deg | low, wide, most trees | 4 columns, 2.4-2.8 m/s |
+
+The air is alive away from the ridge: each site has four drifting thermal
+columns with a ring of sink around them, so leaving the slope is a real choice.
+The HUD shows `CORE` when the air under the model is rising, `SINK` when it is
+descending, and your flight time against the best time stored on the board.
 
 ## Build and checks
 

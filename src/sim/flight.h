@@ -7,6 +7,7 @@
 #include "glider_types.h"
 
 class Terrain;
+class ThermalField;
 
 //------------------------------------------------------------------ world
 struct AerofoilControl {
@@ -17,6 +18,8 @@ struct World {
   Vec3 wind = Vec3(0, 0, 0);  // base horizontal wind (m/s)
   float turbulence = 0.0f;
   const Terrain* terrain = nullptr;
+  // Rising columns of air. Null means dead air away from the slope.
+  const ThermalField* thermals = nullptr;
 
   Vec3 WindAt(const Vec3& pos) const;
   float AirDensity(const Vec3& pos) const;

@@ -10,6 +10,8 @@
 
 #include "config.h"
 #include "cameras.h"
+#include "score.h"
+#include "thermals.h"
 #include "chase_cam.h"
 #include "content.h"
 #include "sticks.h"
@@ -67,6 +69,9 @@ static const int PIP_W = 80, PIP_H = 48;
 static uint16_t pipBuf[PIP_W * PIP_H];
 static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 
+static ThermalField thermals;
+static FlightScore score;
+
 static const float PHYS_DT = 1.0f / 200.0f;
 static const float kChaseFov = 0.9f;  // ~51 degrees vertical, the tuned chase lens
 
@@ -84,6 +89,8 @@ static void launch() {
   // 10 m/s (per-glider, from the content table): it survives without input and
   // still reads as a throw.
   glider.Relaunch(p, rot, PlaneInfo(settings.plane).launchSpeed);
+  // The flight clock starts with the throw.
+  score.Start();
   camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
   camera.forward = rot.RowX();
   camera.up = Vec3(0, 0, 1);
@@ -104,9 +111,17 @@ static void init_world() {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
   world.wind = uphill * kWindSpeeds[settings.wind];
+  // Thermals are a property of the site; they drift with the wind in the loop.
+  thermals.Build(settings.scenery);
+  world.thermals = &thermals;
   Serial.printf("[wind] %.2f %.2f 0 (%.0f m/s uphill, turb %.1f)\n", world.wind.x,
                 world.wind.y, kWindSpeeds[settings.wind],
                 kTurbulenceLevels[settings.turbulence]);
+  for (int i = 0; i != thermals.count; ++i) {
+    const Thermal& t = thermals.list[i];
+    Serial.printf("[thermal] %d at %.0f %.0f r %.0f core %.1f top %.0f\n", i, t.x, t.y, t.radius,
+                  t.core, t.top);
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -118,6 +133,7 @@ static void load_settings() {
   settings.turbulence = prefs.getUChar("turb", settings.turbulence);
   settings.expo = prefs.getUChar("expo", settings.expo);
   settings.view = prefs.getUChar("view", settings.view);
+  score.best = (float)prefs.getUShort("best", 0);
   // Guard against a stale or hand-edited NVS blob.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
   settings.scenery = ClampToRange(settings.scenery, 0, Terrain::kStyleCount - 1);
@@ -135,6 +151,7 @@ static void save_settings() {
   prefs.putUChar("turb", (uint8_t)settings.turbulence);
   prefs.putUChar("expo", (uint8_t)settings.expo);
   prefs.putUChar("view", (uint8_t)settings.view);
+  prefs.putUShort("best", (uint16_t)(score.best + 0.5f));
 }
 
 //------------------------------------------------------------------------------
@@ -375,6 +392,27 @@ static void queue_hud(Renderer& r, float fps, float vario) {
   snprintf(buf, sizeof buf, "vario %+4.1f", vario);
   r.Text(3, 31, buf, vario >= 0 ? TFT_GREEN : TFT_ORANGE, 1);
 
+  // Air under the model: a thermal core, or the sink ring around one. This is
+  // what tells a pilot to stay in the lift instead of reading the vario only.
+  const Vec3 pos = glider.Body().pos;
+  const float agl = pos.z - terrain.Height(pos.x, pos.y);
+  const float lift = world.thermals ? world.thermals->Lift(pos, agl) : 0.0f;
+  if (lift > 1.2f) {
+    r.FillRect(66, 30, 30, 9, bg);
+    r.Text(66, 31, "CORE", TFT_GREEN, 1);
+  } else if (lift < -0.8f) {
+    r.FillRect(66, 30, 30, 9, bg);
+    r.Text(66, 31, "SINK", TFT_ORANGE, 1);
+  }
+
+  // Flight clock and the best so far.
+  char t[8], b[8];
+  FormatDuration(t, sizeof t, score.current);
+  FormatDuration(b, sizeof b, score.best);
+  r.FillRect(0, 40, 120, 9, bg);
+  snprintf(buf, sizeof buf, "T %s  best %s", t, b);
+  r.Text(3, 40, buf, score.BeatsBest() ? TFT_GREEN : TFT_WHITE, 1);
+
   r.FillRect(SCR_W - 60, 0, 60, 9, bg);
   // Right-aligned left of the attitude window, which owns the top-right corner.
   r.Text(SCR_W - PIP_W - 10 - (int)strlen(inputName) * 6, 2, inputName,
@@ -488,6 +526,7 @@ void setup() {
                 PlaneDef(settings.plane).name, PlaneDef(settings.plane).mass,
                 PlaneDef(settings.plane).numPanels, Terrain::StyleAt(settings.scenery).name,
                 Terrain::StyleAt(settings.scenery).height, ESP.getFreeHeap());
+  Serial.printf("[score] best %u s loaded from NVS\n", (unsigned)score.best);
 }
 
 //------------------------------------------------------------------------------
@@ -576,6 +615,15 @@ void loop() {
 
     vario = vario * 0.95f + glider.Body().vel.z * 0.05f;
     update_camera(dt);
+    // The air moves with the wind, and the flight clock runs while flying.
+    thermals.Update(dt, world.wind);
+    score.Update(dt);
+    if (glider.Crashed() && score.running) {
+      const bool beat = score.Stop();
+      save_settings();
+      Serial.printf("[score] flight %.0f s, best %.0f s%s\n", score.current, score.best,
+                    beat ? " NEW BEST" : "");
+    }
   }
 
   fpsAccum += realDt;
@@ -604,7 +652,7 @@ void loop() {
   queue_hud(renderer, fps, vario);
   queue_wind_vane(renderer, world.wind, camera);
   blit_pip(renderer);
-  menu.Draw(renderer, settings);
+  menu.Draw(renderer, settings, score.best);
 
   bool showCrash = glider.Crashed() && !menu.IsOpen();
   if (showCrash) {
@@ -616,9 +664,14 @@ void loop() {
       launch();
       showCrash = false;
     } else {
-      const char* msg = "CRASHED - tap to relaunch";
+      char msg[48], t[8], b[8];
+      FormatDuration(t, sizeof t, score.current);
+      FormatDuration(b, sizeof b, score.best);
+      const bool record = score.current >= score.best - 0.01f && score.current > 0.0f;
+      snprintf(msg, sizeof msg, record ? "CRASHED %s  BEST %s" : "CRASHED %s  best %s", t, b);
       renderer.FillRect(0, SCR_H / 2 - 6, SCR_W, 9, TFT_BLACK);
-      renderer.Text((SCR_W - (int)strlen(msg) * 6) / 2, SCR_H / 2 - 5, msg, TFT_RED, 1);
+      renderer.Text((SCR_W - (int)strlen(msg) * 6) / 2, SCR_H / 2 - 5, msg,
+                    record ? TFT_GREEN : TFT_RED, 1);
     }
   }
   const uint32_t tFlush = micros();

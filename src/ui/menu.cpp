@@ -110,7 +110,7 @@ int Menu::Touch(int x, int y, Settings* s, bool* consumed) {
 }
 
 //==============================================================================
-void Menu::Draw(Renderer& r, const Settings& s) const {
+void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
   // The always-visible button.
   const bool on = open_;
   r.FillRect(kBtnX, kBtnY + 1, kBtnW, kBtnH - 2, RGB565(20, 28, 36));
@@ -123,6 +123,12 @@ void Menu::Draw(Renderer& r, const Settings& s) const {
     r.FillRect(kRowX, kRowY + i * kRowStep, kRowW, kRowH, kRowBg);
 
   r.Text(kLabelX, kPanelY + 5, "SETTINGS", kTitleCol, kTextScale);
+  if (bestTime >= 0.0f) {
+    char best[24];
+    const int secs = (int)(bestTime + 0.5f);
+    snprintf(best, sizeof best, "best %d:%02d", secs / 60, secs % 60);
+    r.Text(kValueRight - (int)strlen(best) * 6, kPanelY + 11, best, kHintCol, 1);
+  }
 
   static const char* const kLabels[kRowCount] = {"PLANE", "VIEW", "SCENERY", "WIND",
                                                  "TURBULENCE", "EXPO", "RESET", "RESUME"};
