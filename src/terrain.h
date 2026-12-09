@@ -21,11 +21,14 @@ struct TerrainStyle {
   uint16_t peak;    // colour blended in near the summit
   float peakStart;  // 0..1 of full height where peak starts
   uint16_t skyTop, skyHorizon, haze;
+  // A photofield site: flat ground with a panorama backdrop and thermals instead
+  // of ridge lift. The panorama replaces the sky and the distant skyline.
+  bool photofield;
 };
 
 class Terrain {
  public:
-  static const int kStyleCount = 3;
+  static const int kStyleCount = 4;
   static const TerrainStyle& StyleAt(int index);
 
   void SetStyle(int index);
@@ -42,6 +45,14 @@ class Terrain {
   // Draws the hill mesh (and a few trees) as seen from the camera.
   void Render(Renderer& r, const Camera& cam, uint16_t fogColour,
               bool checkerDebug = false) const;
+
+  // The distant skyline: an elevation angle per azimuth, in units of 0.001 rad,
+  // indexed over a full turn starting at -PI. This is what stops the ground from
+  // ending at the hill silhouette with a flat grey gradient: PicaSim uses a
+  // distant panorama heightfield for the same job (SystemData/Panoramas), and
+  // this is its cheap equivalent - a table plus a per-column fill.
+  static const int kSkylineN = 512;
+  const int16_t* Skyline() const;
 
  private:
   int style_ = 0;

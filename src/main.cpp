@@ -10,6 +10,7 @@
 
 #include "config.h"
 #include "cameras.h"
+#include "photofield.h"
 #include "radio.h"
 #include "score.h"
 #include "thermals.h"
@@ -74,6 +75,8 @@ static uint16_t* pipBuf = nullptr;  // allocated at boot: .bss is the scarce res
 static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 
 static const char* const kRadioAxisNames[4] = {"AIL", "ELE", "RUD", "THR"};
+static Photofield photofield;
+static Renderer::PhotoFieldData photoData;
 static RadioSettings radio;
 static RadioPage radioPage;
 static int radioMapped[4] = {0, 0, 0, 0};  // live channel values for the page
@@ -631,6 +634,13 @@ void setup() {
   SbusBegin();
   DsmBegin(PPM_RX_PIN);
 
+  photofield.Build();
+  photoData.cell = photofield.cell;
+  photoData.palette = photofield.palette;
+  photoData.az = Photofield::kAz;
+  photoData.el = Photofield::kEl;
+  photoData.elTop = Photofield::kElTop;
+  photoData.elBottom = Photofield::kElBottom;
   pipBuf = (uint16_t*)malloc(sizeof(uint16_t) * PIP_W * PIP_H);
   Serial.printf("[mem] pip buffer %s (%u bytes), heap %u\n", pipBuf ? "ok" : "FAILED",
                 (unsigned)(sizeof(uint16_t) * PIP_W * PIP_H), ESP.getFreeHeap());
@@ -659,6 +669,7 @@ void loop() {
   // 1/2/3 = scenery.
   static bool wireDebug = false;
   static bool checkerDebug = false;
+  static bool photoOff = false;  // debug F: draw the plain backdrop instead
   while (Serial.available() > 0) {
     const int c = Serial.read();
     if (c == 'D') RequestFrameDump();
@@ -667,6 +678,7 @@ void loop() {
     if (c == 'Y') band_self_test();
     if (c == 'W') wireDebug = !wireDebug;
     if (c == 'G') checkerDebug = !checkerDebug;
+    if (c == 'F') photoOff = !photoOff;  // debug: backdrop without the panorama
     if (c == 'M') {
       menu.Toggle();
       lastTouchMs = millis();
@@ -713,7 +725,7 @@ void loop() {
       settings.plane = (settings.plane + 1) % PlaneCount();
       apply_settings(kMenuPlane);
     }
-    if (c >= '1' && c <= '3') {
+    if (c >= '1' && c <= '4') {
       settings.scenery = c - '1';
       apply_settings(kMenuScenery);
     }
@@ -786,7 +798,16 @@ void loop() {
   pipUs += micros() - tPip0;
   renderer.Begin(camera, display);
   renderer.SetSky(style.skyTop, style.skyHorizon);
-  renderer.SetGroundBackdrop(style.haze);
+  renderer.SetGroundBackdrop(style.photofield ? style.valley : style.haze);
+  // A flat photofield site uses the panorama for the whole backdrop; the ridge
+  // sites use the distant skyline, which keeps their own slope in view.
+  if (style.photofield && !photoOff) {
+    renderer.SetSkyline(nullptr, 0);
+    renderer.SetPhotofield(&photoData);
+  } else {
+    renderer.SetPhotofield(nullptr);
+    renderer.SetSkyline(terrain.Skyline(), Terrain::kSkylineN);
+  }
   renderer.SetWireframe(wireDebug);
   terrain.Render(renderer, camera, style.haze, checkerDebug);
   DrawGliderShadow(renderer, glider, terrain);
@@ -835,7 +856,9 @@ void loop() {
     lastLog = millis();
     Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f flush %.1f (raster %.1f push %.1f pip %.1f) in %.1f loop %.1f ms | z %u/%u\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
-                  ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL), fps, inputName, (unsigned)dsm.frames,
+                  ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL), fps,
+                  inputName,
+                  (unsigned)dsm.frames,
                   (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
                   dsm.ch[3], renderer.NumTriangles(), renderer.ClippedTriangles(),
                   renderer.DroppedTriangles(), renderer.NumVertices(),

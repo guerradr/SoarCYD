@@ -72,6 +72,10 @@ void Renderer::Begin(const Camera& camera, BandDisplay* display) {
 void Renderer::BeginOffscreen(const Camera& camera, int w, int h) {
   cam_ = camera;
   display_ = nullptr;
+  // The offscreen target has its own flat background: no panorama, no skyline.
+  photo_ = nullptr;
+  skyline_ = nullptr;
+  skylineN_ = 0;
   w_ = w;
   h_ = h;
   bandH_ = h;  // one band: the target is small
@@ -613,6 +617,49 @@ void Renderer::Flush() {
   const uint16_t groundNear = ScaleColour(ground_, 0.65f);
   const int numBands = h_ / bandH_;
 
+  // Distant silhouette rows, one per column, computed once for the frame. Rows
+  // wholly above the minimum or below the maximum are single-colour fills, so
+  // only the few rows that straddle the skyline pay per-pixel work.
+  static int16_t skyRow[SCR_W];
+  static uint8_t photoAz[SCR_W];
+  const bool useSky = skyline_ != nullptr && skylineN_ > 0;
+  int skyRowMin = h_, skyRowMax = -1;
+  const float pitch = asinf(ClampToRange(cam_.forward.z, -1.0f, 1.0f));
+  const float fovX = 2.0f * atanf(tanf(cam_.fovY * 0.5f) * (float)w_ / (float)h_);
+  const float yaw = atan2f(cam_.forward.y, cam_.forward.x);
+  if (photo_ && photo_->cell) {
+    // Azimuth band per column, once for the frame.
+    for (int x = 0; x != w_; ++x) {
+      const float dth = ((float)x + 0.5f - w_ * 0.5f) / (float)w_ * fovX;
+      float th = yaw + dth;
+      while (th > 3.14159265f) th -= 6.2831853f;
+      while (th < -3.14159265f) th += 6.2831853f;
+      int a = (int)((th + 3.14159265f) / 6.2831853f * (float)photo_->az);
+      if (a < 0) a = 0;
+      if (a >= photo_->az) a = photo_->az - 1;
+      photoAz[x] = (uint8_t)a;
+    }
+  }
+  if (useSky) {
+    for (int x = 0; x != w_; ++x) {
+      const float dth = ((float)x + 0.5f - w_ * 0.5f) / (float)w_ * fovX;
+      float th = yaw + dth;
+      while (th > 3.14159265f) th -= 6.2831853f;
+      while (th < -3.14159265f) th += 6.2831853f;
+      int idx = (int)((th + 3.14159265f) / 6.2831853f * (float)skylineN_);
+      if (idx < 0) idx = 0;
+      if (idx >= skylineN_) idx = skylineN_ - 1;
+      const float e = skyline_[idx] * 0.001f;
+      float yy = h_ * 0.5f - focal * tanf(e - pitch);
+      int row = (int)yy;
+      if (row < 0) row = 0;
+      if (row > h_ - 1) row = h_ - 1;
+      skyRow[x] = (int16_t)row;
+      if (row < skyRowMin) skyRowMin = row;
+      if (row > skyRowMax) skyRowMax = row;
+    }
+  }
+
   for (int band = numBands - 1; band >= 0; --band) {
     const int bandY = band * bandH_;
     uint16_t* colour = colourBuf;
@@ -621,13 +668,47 @@ void Renderer::Flush() {
     for (int row = 0; row != bandH_; ++row) {
       const int y = bandY + row;
       const float t = (float)y / (float)(h_ - 1);
-      uint16_t c = Lerp565(skyTop_, skyHorizon_, t);
+      const uint16_t skyC = Lerp565(skyTop_, skyHorizon_, t);
+      // Below the true horizon this is the near slope fading to the valley; the
+      // band between the horizon and the distant silhouette is haze over the far
+      // ranges.
+      uint16_t farC = Lerp565(skyHorizon_, ground_, 0.45f);
       if (groundFill && y > horizonY) {
         const float gt = (float)(y - horizonY) / (float)(h_ - 1 - horizonY);
-        c = Lerp565(ground_, groundNear, gt);
+        farC = Lerp565(ground_, groundNear, gt);
       }
       uint16_t* dst = colour + row * w_;
-      for (int x = 0; x != w_; ++x) dst[x] = c;
+      if (photo_ && photo_->cell) {
+        // Photofield: one palette lookup per pixel. The elevation band is fixed
+        // for the row, so only the column band is looked up. Below the bottom of
+        // the table the near ground mesh and the haze gradient take over.
+        const float el = pitch + (h_ * 0.5f - ((float)y + 0.5f)) / focal;
+        if (el >= photo_->elBottom) {
+          int eb = (int)((photo_->elTop - el) / (photo_->elTop - photo_->elBottom) *
+                         (float)photo_->el);
+          if (eb < 0) eb = 0;
+          if (eb >= photo_->el) eb = photo_->el - 1;
+          const uint8_t* rowCells = photo_->cell + eb * photo_->az;
+          const uint16_t* pal = photo_->palette;
+          for (int x = 0; x != w_; ++x) dst[x] = pal[rowCells[photoAz[x]]];
+          continue;
+        }
+      }
+      if (!useSky) {
+        // No skyline: the original backdrop - sky above the horizon, ground
+        // below it.
+        const uint16_t c = (groundFill && y > horizonY) ? farC : skyC;
+        for (int x = 0; x != w_; ++x) dst[x] = c;
+        continue;
+      }
+      if (y < skyRowMin) {
+        for (int x = 0; x != w_; ++x) dst[x] = skyC;
+      } else if (y > skyRowMax) {
+        for (int x = 0; x != w_; ++x) dst[x] = farC;
+      } else {
+        const int16_t* sr = skyRow;
+        for (int x = 0; x != w_; ++x) dst[x] = (y >= sr[x]) ? farC : skyC;
+      }
     }
     memset(depthBuf, 0, (size_t)w_ * bandH_ * sizeof(uint16_t));
 

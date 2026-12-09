@@ -1,6 +1,7 @@
 #include "terrain.h"
 
 #include <math.h>
+#include <stdio.h>
 
 #include "render/renderer.h"
 
@@ -36,8 +37,12 @@ const float kAlpineTrees[][2] = {{52, -180}, {44, -90}, {70, -10},
                                  {56, 70},   {84, 150}, {40, 210}};
 const float kCoastTrees[][2] = {{110, -120}, {86, -40}, {120, 40}, {96, 110},
                                 {130, 160},  {70, 40},  {105, -160}};
+// The flat field: trees spread round the launch, since a level site gives the
+// eye nothing else to judge height and speed against.
+const float kFieldTrees[][2] = {{70, -90}, {110, 30}, {-80, 60}, {40, 140},
+                                {-120, -40}, {150, 120}};
 
-static const TerrainStyle kStyles[3] = {
+static const TerrainStyle kStyles[4] = {
     // name       h    scaleX scaleY step  valley              ridge
     //                                                          tree                peak
     {"Meadow", 70.0f, 75.0f, 350.0f, 30.0f,
@@ -54,12 +59,20 @@ static const TerrainStyle kStyles[3] = {
      RGB565(122, 148, 86), RGB565(78, 112, 58), RGB565(26, 52, 28),
      RGB565(78, 112, 58), 1.01f,
      RGB565(58, 116, 190), RGB565(196, 220, 238), RGB565(150, 160, 150)},
+
+    // A flat field with a panorama backdrop: no ridge, so the only lift is the
+    // thermal field. Height 0 makes the analytic hill a plain plane.
+    {"Field", 0.0f, 75.0f, 350.0f, 40.0f,
+     RGB565(96, 132, 76), RGB565(88, 122, 70), RGB565(30, 56, 30),
+     RGB565(88, 122, 70), 1.01f,
+     RGB565(84, 132, 196), RGB565(186, 208, 232), RGB565(160, 176, 168), true},
 };
 
-static const TreeSet kTreeSets[3] = {
+static const TreeSet kTreeSets[4] = {
     {kMeadowTrees, 6, 9.0f},
     {kAlpineTrees, 6, 12.0f},
     {kCoastTrees, 7, 7.0f},
+    {kFieldTrees, 6, 11.0f},
 };
 
 inline float RidgeHeight(const TerrainStyle& s, float x, float y) {
@@ -155,7 +168,9 @@ int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st,
   const Vec3 n = Vec3(-gx, -gy, 1.0f).Normalised();
   const int vi = r.AddVertex(Vec3(x, y, h));
 
-  const float t = ClampToRange(h / st.height, 0.0f, 1.0f);
+  // A flat site has height 0: dividing by it would give NaN and poison every
+  // colour downstream.
+  const float t = st.height > 0.5f ? ClampToRange(h / st.height, 0.0f, 1.0f) : 0.0f;
   uint16_t base = Mix565(st.valley, st.ridge, t);
   if (st.peakStart < 1.0f) {
     const float snow = ClampToRange((t - st.peakStart) / (1.0f - st.peakStart), 0.0f, 1.0f);
@@ -171,6 +186,62 @@ int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st,
   return vi;
 }
 }  // namespace
+
+//==============================================================================
+namespace {
+// Distant ranges for the backdrop. Three broad ridges between 0.9 and 2.4 km,
+// with an azimuthal wave so the horizon is a skyline rather than a straight
+// line. Amplitudes are fractions of the site's own height, so Alpine gets the
+// tallest far hills and Coast the gentlest, and the near slope visually carries
+// on into them instead of ending at a flat gradient.
+float DistantHeight(const TerrainStyle& s, float r, float th) {
+  static const float kRange[3] = {900.0f, 1650.0f, 2400.0f};
+  static const float kAmp[3] = {0.30f, 0.55f, 0.85f};
+  static const float kWidth[3] = {280.0f, 460.0f, 760.0f};
+  float h = 0.0f;
+  for (int i = 0; i != 3; ++i) {
+    const float dr = (r - kRange[i]) / kWidth[i];
+    const float ring = expf(-dr * dr);
+    const float wave = 0.45f + 0.55f * sinf(th * (2.5f + i) + i * 1.9f);
+    h += (s.height > 0.5f ? s.height : 60.0f) * kAmp[i] * ring * wave;
+  }
+  return h;
+}
+
+int16_t sSkyline[Terrain::kSkylineN];
+int sSkylineStyle = -1;
+
+void BuildSkyline(int styleIndex) {
+  const TerrainStyle& s = Terrain::StyleAt(styleIndex);
+  Vec3 site, uphill;
+  // Eye height for the skyline: the launch point, which is where the pilot and
+  // the chase camera both sit.
+  const float eyeX = s.scaleX * 0.70710678f;
+  const float eyeZ = (s.height > 0.5f ? s.height * expf(-0.5f) : 0.0f) + 1.65f;
+  for (int i = 0; i != Terrain::kSkylineN; ++i) {
+    const float th = -3.14159265f + (i + 0.5f) * 6.2831853f / Terrain::kSkylineN;
+    const float c = cosf(th), sn = sinf(th);
+    float best = -1.0f;  // radians
+    // Near hill first (it can hide the far ranges), then the distant rings.
+    for (float r = 60.0f; r <= 2600.0f; r *= 1.12f) {
+      const float x = eyeX + c * r;
+      const float y = sn * r;
+      const float h = RidgeHeight(s, x, y) + DistantHeight(s, r, th);
+      const float e = atan2f(h - eyeZ, r);
+      if (e > best) best = e;
+    }
+    sSkyline[i] = (int16_t)ClampToRange(best * 1000.0f, -3000.0f, 3000.0f);
+  }
+  sSkylineStyle = styleIndex;
+}
+
+}  // namespace
+
+//==============================================================================
+const int16_t* Terrain::Skyline() const {
+  if (sSkylineStyle != style_) BuildSkyline(style_);
+  return sSkyline;
+}
 
 //==============================================================================
 const TerrainStyle& Terrain::StyleAt(int index) {
@@ -199,7 +270,18 @@ void Terrain::LaunchSite(Vec3* pos, Vec3* uphill) const {
   pos->z = RidgeHeight(st, x, 0.0f);
   float gx, gy;
   RidgeGradient(st, x, 0.0f, &gx, &gy);
-  *uphill = Vec3(-gx, -gy, 0.0f).Normalised();
+  const float len = sqrtf(gx * gx + gy * gy);
+  if (len < 1e-3f) {
+    // Flat ground (the photofield site): there is no slope to find, so the field
+    // is flown from the middle and "uphill" becomes a fixed heading - the wind
+    // and the launch direction both come from it.
+    pos->x = 0.0f;
+    pos->y = 0.0f;
+    pos->z = 0.0f;
+    *uphill = Vec3(1, 0, 0);
+    return;
+  }
+  *uphill = Vec3(-gx / len, -gy / len, 0.0f);
 }
 
 //==============================================================================
@@ -209,8 +291,14 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   static int16_t idx[kMeshSide * kMeshSide];
   const float x0 = -0.5f * (kMeshSide - 1) * st.meshStep;
   const float y0 = x0;
-  for (int j = 0; j != kMeshSide; ++j) {
-    for (int i = 0; i != kMeshSide; ++i) {
+  // A photofield site is dead flat: the mesh would be one colour and its only
+  // shading would be the distance fog, which across 40 m cells shows as
+  // triangle facets. The backdrop's ground gradient paints the same surface
+  // smoothly and for free, so the mesh is skipped there and only the trees (the
+  // height and speed reference) are drawn.
+  const int side = st.photofield ? 0 : kMeshSide;
+  for (int j = 0; j != side; ++j) {
+    for (int i = 0; i != side; ++i) {
       idx[j * kMeshSide + i] = (int16_t)AddHillVertex(
           r, cam, st, fogColour, x0 + i * st.meshStep, y0 + j * st.meshStep);
     }
@@ -219,8 +307,8 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   // Debug: alternate bright colours per mesh cell (serial command G).
   const uint16_t checkA = RGB565(255, 0, 255);
   const uint16_t checkB = RGB565(0, 255, 0);
-  for (int j = 0; j + 1 < kMeshSide; ++j) {
-    for (int i = 0; i + 1 < kMeshSide; ++i) {
+  for (int j = 0; j + 1 < side; ++j) {
+    for (int i = 0; i + 1 < side; ++i) {
       const int a = idx[j * kMeshSide + i], b = idx[j * kMeshSide + i + 1];
       const int c = idx[(j + 1) * kMeshSide + i + 1], d = idx[(j + 1) * kMeshSide + i];
       if (checkerDebug) {

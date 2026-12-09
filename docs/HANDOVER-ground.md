@@ -303,3 +303,12 @@ The owner reported five things and then "the game now crashes". Details are in
   verifies sun row/glow/ground gradient (`frame_verify.py`) plus the wind vane
   dial and needle (`vane_verify.py`), all three sites pass.
 
+
+## v0.32 note - panoramic backdrop
+
+`Terrain::Skyline()` is the cheap half (per-column silhouette, no per-pixel
+work); `Photofield` is the photo half (one palette lookup per pixel). Both are
+measured: 16.0 ms raster with the panorama, 16.7 ms without, on the Field site.
+A flat site draws no terrain mesh on purpose - on level ground the mesh only
+showed faceting; the backdrop gradient replaces it. Serial `F` toggles the
+panorama off for future measurements.

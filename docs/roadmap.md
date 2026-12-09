@@ -577,3 +577,62 @@ Verification:
 
 
 
+
+## v0.32 - distant skyline and a test photofield
+
+# The question was what a PicaSim-style panorama would cost per frame, then
+# whether a *photo* panorama (a flat photofield with thermals) is feasible.
+
+What a panorama is, in PicaSim's own data
+(`vendor/picasim/data/SystemData/Panoramas/Meadow/Panorama.xml`): a 513x513
+heightfield at 5 m covering 2.5 km, from a fixed standing position. It is a
+skyline, not a texture, which is why it is cheap.
+
+Cost, measured on the device (Field site, same camera, 12 frames each):
+- photofield on:  raster 16.0 ms
+- photofield off: raster 16.7 ms
+So one palette lookup per pixel is inside the noise (+0 / -0.7 ms). The
+backdrop fill was already one 16-bit store per pixel; a table index costs
+practically nothing on this fill-bound renderer.
+
+What was built
+- `Terrain::Skyline()`: per-azimuth elevation table (512 entries, 0.001 rad,
+  built once per site from the analytic hill plus three distant ranges), used
+  by the backdrop to fill sky above the silhouette and haze below it. The ridge
+  sites no longer end at a flat gradient.
+- `Photofield` (`src/photofield.h`): the photographic version - a 256 x 128
+  palette-index table on the heap, sampled per pixel. Three ranges stacked far
+  to near, each a clear step darker, with a lit crest and per-column slope
+  shading so the silhouette reads as hills.
+- Fourth site, "Field": flat (height 0), panorama backdrop, no terrain mesh
+  (on flat ground the mesh only showed 40 m fog facets; the backdrop gradient
+  paints the same surface smoothly), trees for height reference, four thermals
+  close to the launch point.
+- `LaunchSite` handles the flat case (no gradient: launch from the middle,
+  heading +x); `ThermalField::Build` takes a fourth scene.
+- Debug `F` toggles the panorama off, which is how the cost above was measured.
+- Renderer: `SetSkyline` / `SetPhotofield`, and `BeginOffscreen` clears both so
+  the attitude window keeps its plain background.
+
+Bugs found on the way
+- `kTreeSets` had three entries for four styles: the flat site read garbage as
+  a tree list and generated 91k dropped triangles at 90 ms build.
+- Flat height 0 divided by zero in the mesh shading (NaN colours).
+- The first skyline layout put the ranges *below* the horizon, which is
+  impossible for anything above eye level; they belong above it.
+- Clamping the middle range to the far one collapsed it to 2 px. The ranges are
+  now built so the wave can only lower each one, which keeps them apart on
+  every bearing without clamps.
+
+Verification
+- `content_test` C8: a glider in a 3.2 m/s core on the flat site climbs 3.7 m
+  in 20 s hands-off (the air gives +2.4 m/s; the model porpoises, which is a
+  separate trim job). C9: reading every column top to bottom, the table runs
+  sky -> far -> middle -> near -> field with no band out of order, 256 columns,
+  ridges 37..112 of 128.
+- C1 now treats a flat site as a thermal site (it lands in 10-18 s, which is
+  correct there); Q1/Q1b skip it, since hands-off glide on a flat site ends in
+  a landing by design.
+- Device: 16-19 fps on the Field (raster 15-17 ms, flush 35-38 ms), 80 MHz SPI
+  and the v0.18 push path unchanged. Screenshots `pc/fieldG.png` (panorama) and
+  `pc/meadow_v32.png` (ridge site with the new skyline).

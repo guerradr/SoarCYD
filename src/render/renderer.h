@@ -74,6 +74,23 @@ class Renderer {
   // Fills everything below the horizon line with this colour before geometry.
   // The terrain mesh only reaches 120 m, so looking down a valley would show
   // sky under the horizon without it.
+  // Distant skyline: elevation in 0.001 rad per azimuth, n entries over a full
+  // turn starting at -PI. With it set, the backdrop fills sky above the
+  // silhouette and distant haze below it, so the ground no longer ends at the
+  // hill with a flat gradient.
+  void SetSkyline(const int16_t* skyline, int n) {
+    skyline_ = skyline;
+    skylineN_ = n;
+  }
+  // A photofield replaces the whole backdrop with a panorama image, sampled per
+  // pixel: palette[cell[elevationBand * az + azimuthBand]].
+  struct PhotoFieldData {
+    const uint8_t* cell;
+    const uint16_t* palette;
+    int az, el;
+    float elTop, elBottom;
+  };
+  void SetPhotofield(const PhotoFieldData* pf) { photo_ = pf; }
   void SetGroundBackdrop(uint16_t colour) {
     ground_ = colour;
     hasGround_ = true;
@@ -168,6 +185,9 @@ class Renderer {
   uint32_t rasterUs_ = 0, pushUs_ = 0;
   uint32_t passed_ = 0, rejected_ = 0;
   bool wireframe_ = false;
+  const int16_t* skyline_ = nullptr;
+  int skylineN_ = 0;
+  const PhotoFieldData* photo_ = nullptr;
   BandSpanFn bgFn_ = nullptr;
   void* bgCtx_ = nullptr;
 };

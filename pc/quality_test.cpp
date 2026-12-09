@@ -135,6 +135,9 @@ int main() {
     float minSpeed = 1e9f, maxSpeed = 0.0f, worstBank = 0.0f, worstSeconds = 1e9f;
     for (int p = 0; p != PlaneCount(); ++p) {
       for (int s = 0; s != Terrain::kStyleCount; ++s) {
+        // A flat photofield site has no ridge: hands-off it simply lands, which
+        // is correct. content_test C8 covers its thermals.
+        if (Terrain::StyleAt(s).photofield) continue;
         const Result g = Fly(p, s, 0.0f, 0.0f, true, nullptr, 20.0f);
         if (g.crashed || g.speed < 6.0f || g.speed > 40.0f || g.bankMean > 1.05f) ok = false;
         minSpeed = fminf(minSpeed, g.speed);
@@ -157,6 +160,7 @@ int main() {
     float minSpeed = 1e9f, maxSpeed = 0.0f;
     for (int p = 0; p != PlaneCount(); ++p) {
       for (int s = 0; s != Terrain::kStyleCount; ++s) {
+        if (Terrain::StyleAt(s).photofield) continue;
         const Result g = Fly(p, s, 0.0f, 0.0f, true, nullptr, 20.0f, false, false, 1.0f / 100.0f);
         if (g.crashed || g.speed < 6.0f || g.speed > 30.0f) {
           ok = false;
