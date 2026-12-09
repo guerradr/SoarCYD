@@ -689,12 +689,16 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | build %.1f ms flush %.1f ms (raster %.1f push %.1f pip %.1f)\n",
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f ms flush %.1f ms (raster %.1f push %.1f pip %.1f)\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
                   ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL), fps, inputName, (unsigned)dsm.frames,
                   (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
                   dsm.ch[3], renderer.NumTriangles(), renderer.ClippedTriangles(),
                   renderer.DroppedTriangles(), renderer.NumVertices(),
+                  glider.Body().pos.z - terrain.Height(glider.Body().pos.x, glider.Body().pos.y) > 0.0f
+                      ? (world.thermals ? world.thermals->Lift(glider.Body().pos,
+                          glider.Body().pos.z - terrain.Height(glider.Body().pos.x, glider.Body().pos.y)) : 0.0f)
+                      : 0.0f,
                   timedFrames ? buildUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? flushUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? rasterUs / 1000.0f / timedFrames : 0.0f,
