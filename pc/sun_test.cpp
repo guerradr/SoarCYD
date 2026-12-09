@@ -115,6 +115,33 @@ int main() {
          a.core, s2 ? "PASS" : "FAIL");
   if (!s2) ++gFail;
 
+  // S4: no sky pixels inside the sun's silhouette. The glow used to be drawn as
+  // annuli, and the seams between rings let single sky-coloured columns through,
+  // which is what the owner saw as blue lines jumping around. Overlapping discs
+  // must leave nothing behind, so every pixel within the core radius has to be a
+  // sun colour.
+  {
+    const int cx = (int)(a.cx + 0.5f), cy = (int)(a.cy + 0.5f);
+    const int r = 16;  // the whole disc: the halo is ~18 px across, so this\n                       // covers the old seams between the rings as well
+    int sky = 0, sun = 0;
+    for (int dy = -r; dy <= r; ++dy) {
+      for (int dx = -r; dx <= r; ++dx) {
+        if (dx * dx + dy * dy > r * r) continue;
+        const int x = cx + dx, y = cy + dy;
+        if (x < 0 || x >= SCR_W || y < 0 || y >= SCR_H) continue;
+        const uint16_t p = gFrame[y * SCR_W + x];
+        if (p == kCore || p == kMid || p == kHalo)
+          ++sun;
+        else
+          ++sky;
+      }
+    }
+    const bool s4 = sky == 0 && sun > 600;
+    printf("S4 no sky holes anywhere in the sun (%d sun, %d sky px)  %s\n", sun, sky,
+           s4 ? "PASS" : "FAIL");
+    if (!s4) ++gFail;
+  }
+
   // --- Occlusion through the depth buffer ---------------------------------
   // A quad placed 200 m along the sun's own line of sight, big enough to cover
   // the whole disc: if the depth test works, every sun pixel must disappear.
@@ -142,6 +169,43 @@ int main() {
     const bool s3 = hidden0.core == 0 && hidden0.halo == 0 && a.core > 0;
     printf("S3 depth buffer hides the sun behind cover  %s\n", s3 ? "PASS" : "FAIL");
     if (!s3) ++gFail;
+  }
+
+  // --- S5: pose sweep, no cracks in the disc -----------------------------
+  {
+    int worstSky = 0;
+    float worstYaw = 0.0f, worstPitch = 0.0f;
+    for (int i = 0; i != 24; ++i) {
+      const float yaw = launchYaw - 0.3f + 0.025f * (float)i;
+      for (int j = 0; j != 5; ++j) {
+        const float pitch = 0.15f + 0.03f * (float)j;
+        Renderer rr;
+        const Camera c = MakeCamera(camPos, yaw, pitch);
+        RenderScene(c, rr, false);
+        const Counts cc = CountSun();
+        if (cc.core == 0) continue;
+        const int cx = (int)(cc.cx + 0.5f), cy = (int)(cc.cy + 0.5f);
+        int sky = 0;
+        for (int dy = -7; dy <= 7; ++dy) {
+          for (int dx = -7; dx <= 7; ++dx) {
+            if (dx * dx + dy * dy > 49) continue;
+            const int x = cx + dx, y = cy + dy;
+            if (x < 0 || x >= SCR_W || y < 0 || y >= SCR_H) continue;
+            const uint16_t px = gFrame[y * SCR_W + x];
+            if (px != kCore && px != kMid && px != kHalo) ++sky;
+          }
+        }
+        if (sky > worstSky) {
+          worstSky = sky;
+          worstYaw = yaw;
+          worstPitch = pitch;
+        }
+      }
+    }
+    const bool s5 = worstSky == 0;
+    printf("S5 120 poses, worst sky pixels inside the core: %d (yaw %.1f pitch %.2f)  %s\n",
+           worstSky, worstYaw * 57.2958f, worstPitch, s5 ? "PASS" : "FAIL");
+    if (!s5) ++gFail;
   }
 
   // --- Below-horizon backdrop gradient -----------------------------------

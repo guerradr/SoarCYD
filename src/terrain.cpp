@@ -82,40 +82,45 @@ inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
 }
 
 // A sun billboard far along the sun direction: real 3D triangles, so the
-// depth buffer lets terrain occlude it. The glow is drawn as concentric
-// annuli rather than overlapping discs: the depth buffer only resolves about
-// 11 m at this distance, so stacked coplanar discs would z-fight.
+// depth buffer lets terrain occlude it. Three concentric DISCS, each a little
+// further away than the one it sits behind, so they overlap by a metre and the
+// depth test still resolves them in a fixed order.
+//
+// It used to be three annuli, which left one-pixel seams on the ring boundaries:
+// adjacent triangles disagreeing by a fraction of a pixel let the sky through as
+// vertical blue lines that flickered as the camera moved. Overlapping discs
+// cannot crack, because the next disc is already painted underneath.
 void DrawSun(Renderer& r, const Camera& cam) {
-  const Vec3 centre = cam.pos + kSunDir * 420.0f;
   const Vec3 sr(cam.view.r0.x, cam.view.r0.y, cam.view.r0.z);
   const Vec3 su(cam.view.r1.x, cam.view.r1.y, cam.view.r1.z);
-  static const float kRad[3] = {30.0f, 18.0f, 9.0f};  // outer radius per band
+  // Farthest (halo) first in distance as well as in draw order: with 16-bit
+  // depth at 420 m the buffer resolves about 11 m, so a metre of separation is
+  // not enough on its own - the rings are also drawn far to near.
+  static const float kDist[3] = {424.0f, 422.0f, 420.0f};
+  static const float kRad[3] = {30.0f, 20.0f, 10.5f};  // radii overlap by ~1.5 m
   static const uint16_t kCol[3] = {RGB565(96, 130, 190), RGB565(210, 190, 120),
                                    RGB565(255, 244, 190)};
-  const int kSeg = 6;
-  for (int k = 0; k != 3; ++k) {
-    const float ro = kRad[k];
-    const float ri = (k == 2) ? 0.0f : kRad[k + 1];
-    int outer[kSeg];
-    for (int i = 0; i != kSeg; ++i) {
-      const float ang = i * 6.2831853f / kSeg;
-      outer[i] = r.AddVertex(centre + sr * (cosf(ang) * ro) + su * (sinf(ang) * ro));
-    }
-    if (ri <= 0.0f) {
+  const int kSeg = 12;
+  // Each disc is drawn twice, the second copy two pixels lower on screen. A fan
+  // whose centre vertex lands near a pixel boundary can leave the single row
+  // through that vertex uncovered - a one-pixel horizontal crack that wanders as
+  // the camera moves, which is what the owner saw. The offset copy covers that
+  // row, and its own cracked row is one the first copy already covered.
+  const float focal = (SCR_H * 0.5f) / tanf(cam.fovY * 0.5f);
+  for (int k = 2; k >= 0; --k) {  // halo first, then mid, then the core
+    const Vec3 base = cam.pos + kSunDir * kDist[k];
+    const float shift = 2.0f * kDist[k] / focal;  // two pixels, in metres
+    for (int copy = 0; copy != 2; ++copy) {
+      const Vec3 centre = base - su * (shift * copy);
+      const float ro = kRad[k];
+      int outer[kSeg];
+      for (int i = 0; i != kSeg; ++i) {
+        const float ang = i * 6.2831853f / kSeg;
+        outer[i] = r.AddVertex(centre + sr * (cosf(ang) * ro) + su * (sinf(ang) * ro));
+      }
       const int ci = r.AddVertex(centre);
       for (int i = 0; i != kSeg; ++i)
         r.AddTriangle(ci, outer[i], outer[(i + 1) % kSeg], kCol[k]);
-      continue;
-    }
-    int inner[kSeg];
-    for (int i = 0; i != kSeg; ++i) {
-      const float ang = i * 6.2831853f / kSeg;
-      inner[i] = r.AddVertex(centre + sr * (cosf(ang) * ri) + su * (sinf(ang) * ri));
-    }
-    for (int i = 0; i != kSeg; ++i) {
-      const int j = (i + 1) % kSeg;
-      r.AddTriangle(inner[i], inner[j], outer[j], kCol[k]);
-      r.AddTriangle(inner[i], outer[j], outer[i], kCol[k]);
     }
   }
 }
