@@ -35,6 +35,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "soaring test build failed" }
     & ./pc/soar_test.exe
     if ($LASTEXITCODE -ne 0) { throw "thermal/score check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/quality_test.cpp src/sim/flight.cpp src/terrain.cpp src/render/renderer.cpp src/content.cpp -o pc/quality_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "flight quality test build failed" }
+    & ./pc/quality_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "flight quality check failed" }
 }
 finally {
     Pop-Location

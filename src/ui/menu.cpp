@@ -11,7 +11,7 @@ const float kTurbulenceLevels[3] = {0.0f, 0.3f, 0.7f};
 const float kExpoLevels[3] = {0.0f, 0.35f, 0.6f};
 const char* const kTurbulenceNames[3] = {"Off", "Low", "High"};
 const char* const kExpoNames[3] = {"0 %", "35 %", "60 %"};
-const char* const kViewNames[2] = {"Chase", "Pilot"};
+const char* const kViewNames[3] = {"Chase+PIP", "Chase", "Pilot"};
 
 namespace {
 const int kRowCount = 8;
@@ -78,7 +78,7 @@ int Menu::Touch(int x, int y, Settings* s, bool* consumed) {
       action = kMenuPlane;
       break;
     case 1:
-      s->view = (s->view + 1) % 2;
+      s->view = (s->view + 1) % 3;
       action = kMenuView;
       break;
     case 2:
@@ -139,7 +139,7 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
   ValueText(buf, sizeof buf, '<', PlaneInfo(s.plane).name);
   RightText(r, kRowY + 0 * kRowStep + 3, buf, kValueCol);
 
-  ValueText(buf, sizeof buf, '<', kViewNames[ClampToRange(s.view, 0, 1)]);
+  ValueText(buf, sizeof buf, '<', kViewNames[ClampToRange(s.view, 0, 2)]);
   RightText(r, kRowY + 1 * kRowStep + 3, buf, kValueCol);
 
   ValueText(buf, sizeof buf, '<', Terrain::StyleAt(s.scenery).name);

@@ -140,7 +140,7 @@ static void load_settings() {
   settings.wind = ClampToRange(settings.wind, 0, 4);
   settings.turbulence = ClampToRange(settings.turbulence, 0, 2);
   settings.expo = ClampToRange(settings.expo, 0, 2);
-  settings.view = ClampToRange(settings.view, 0, 1);
+  settings.view = ClampToRange(settings.view, 0, 2);
 }
 
 //------------------------------------------------------------------------------
@@ -175,7 +175,7 @@ static void apply_settings(int action) {
   settings.wind = ClampToRange(settings.wind, 0, 4);
   settings.turbulence = ClampToRange(settings.turbulence, 0, 2);
   settings.expo = ClampToRange(settings.expo, 0, 2);
-  settings.view = ClampToRange(settings.view, 0, 1);
+  settings.view = ClampToRange(settings.view, 0, 2);
   if (action & (kMenuScenery | kMenuReset)) terrain.SetStyle(settings.scenery);
   if (action & (kMenuScenery | kMenuWind | kMenuTurbulence | kMenuReset)) init_world();
   if (action & (kMenuPlane | kMenuReset)) {
@@ -290,7 +290,7 @@ static void read_input(bool crashed) {
 //------------------------------------------------------------------------------
 static void update_camera(float dt) {
   const Vec3 target = glider.Body().pos;
-  if (settings.view == 1) {
+  if (settings.view == 2) {
     // Ground pilot eye: aimed at the model, zoomed by distance, with the fov
     // widened whenever needed so the horizon (the ground reference) can never
     // leave the frame.
@@ -316,7 +316,7 @@ static void update_camera(float dt) {
 // no ground and no horizon. Uses the frame's own renderer before the main
 // geometry is collected, so no second copy of its arrays is needed.
 static void render_pip(Renderer& r) {
-  if (settings.view != 0) return;  // the pilot view already is this view
+  if (settings.view != 0) return;  // window only in the Chase+PIP view
   Camera pc;
   pc.pos = pilotEye;
   float yaw, pitch;
@@ -549,7 +549,7 @@ void loop() {
       lastTouchMs = millis();
     }
     if (c == 'V') {
-      settings.view = (settings.view + 1) % 2;
+      settings.view = (settings.view + 1) % 3;
       apply_settings(kMenuView);
     }
     if (c == 'S') {

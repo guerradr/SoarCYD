@@ -78,9 +78,10 @@ receiver's signal wire connects directly.
   flight pauses while it is open and resumes when it closes (or after 10 s idle).
   Settings are saved to NVS and restored at boot.
 
-| View mode | What you see |
+| View mode (SETUP -> VIEW: Chase+PIP / Chase / Pilot) | What you see |
 | --- | --- |
-| Chase | Camera behind the model at a constant size, horizon always level and in frame, plus the attitude window in the top right. |
+| Chase+PIP | Camera behind the model at a constant size, plus the attitude window in the top right. |
+| Chase | The same camera with nothing over the picture. |
 | Pilot | A fixed eye on the ground at the launch point, 1.7 m up, tracking the model. It zooms with distance, but never enough to lose the ground. |
 
 The **attitude window** (top right, chase mode) is a second view from the same

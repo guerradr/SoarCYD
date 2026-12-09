@@ -166,6 +166,7 @@ int main() {
   menu.Touch(150, Row(0), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
+  menu.Touch(150, Row(1), &s, &consumed);
   const bool wrapped = s.plane == 0 && s.view == 0;
   snprintf(buf, sizeof buf, "open %d, plane %d, view %d, all %d, reset %d, close %d, wrap %d",
            opened, planeCycled, viewCycled, allCycled, reset, closed, wrapped);

@@ -445,11 +445,42 @@ Verification:
   S4: with the slope's lift disabled, a thermal under the flight path turns a
   pure descent into +10.5 m over 25 s; S5: clock runs only while flying, keeps
   the best, formats 125 s as 2:05.
-- Device: `[thermal]` lines for four columns (r 20 - 32 m, core 3.1 - 4.1 m/s,
-  top 205 - 320 m); a 48 s flight logged `[score] flight 48 s, best 48 s NEW
-  BEST`; after a reset the boot line read `[score] best 48 s loaded from NVS`;
-  a dump shows the new HUD timer line (175 white pixels in its box).
-- Cost: unchanged frame rate (thermals are 4 expf calls per frame).
+- Device: `[thermal]` lines for four columns; a 48 s flight logged `[score]
+  flight 48 s, best 48 s NEW BEST`; after a reset the boot line read `[score]
+  best 48 s loaded from NVS`; a dump shows the new HUD timer line (175 white
+  pixels in its box); flying through a core logged `air +3.2`.
+- Cost: no measurable frame rate change (four expf calls a frame).
+
+## 12. v0.22: thermals re-tuned by measurement, and a flight-quality gate
+
+The first thermal tuning was too strong, and a parameter sweep showed why.
+
+- `pc/thermal_sweep.cpp` flies a hands-off model into columns of varying core
+  and radius. Result: **any core above about 2.5 m/s stalls and crashes the
+  model in under 2.5 s**, and a *wider* column is worse, not better, because the
+  model is inside the lift from the instant of the throw. That is realistic -
+  a real glider left alone in strong lift balloons and stalls - but it made the
+  air un-flyable for a player with a touch stick.
+- Retuned to wide and soft: radii 36 - 56 m, cores 2.0 - 2.8 m/s. A hands-off
+  pass through the real site column now survives and gains: measured **+1.00 m/s
+  mean against -0.14 m/s in dead air**.
+- **VIEW is now three states**: Chase+PIP, Chase, Pilot. The attitude window is
+  optional without giving up the pilot eye. Persisted as 0/1/2; `V` cycles.
+- New gate `pc/quality_test.cpp`, run by `check_fast.ps1`:
+  - Q1 all planes trim out on all sites: 14.1 - 19.6 m/s, mean bank <= 33 deg,
+    no crash in 20 s.
+  - Q2 a coordinated held turn: peak roll 130 - 262 deg/s, 66 deg/s turn rate,
+    speed stays above 11.7 m/s, no crash.
+  - Q3 elevator is symmetric and effective: settled pitch +48.7 / -0.4 / -62.7
+    degrees for up / centre / down.
+  - Q4 a hands-off pass through a real thermal is survivable and lifts (above).
+  - Q5 every plane survives its own throw.
+- Two measurement traps worth remembering: averaging attitude over a window in
+  which the model rolls several times says nothing (it reported a "107 degree
+  bank" that was just multiple rolls), and a hand-rolled autopilot with too much
+  proportional gain oscillates a 200 deg/s roll rate into an inverted dive.
+  Both were fixed by measuring rates and settled states instead of means.
+
 
 
 
