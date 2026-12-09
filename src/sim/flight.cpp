@@ -261,7 +261,11 @@ void Glider::Update(float dt, const World& world) {
   if (def_ == nullptr) return;
   if (!crashed_) {
     // Per-wing controls and aerodynamic forces (Wing::UpdatePrePhysics).
-    for (int i = 0; i != def_->numPanels; ++i) ApplyPanelForces(dt, world, i);
+    // Air density depends only on altitude and changes by well under a percent
+    // across the airframe: computing it once a step instead of once a panel
+    // removes 14 powf calls per step, which is a measurable chunk of the frame.
+    const float airDensity = world.AirDensity(body_.pos);
+    for (int i = 0; i != def_->numPanels; ++i) ApplyPanelForces(dt, world, airDensity, i);
 
     // Gravity.
     body_.ApplyForceAt(Vec3(0, 0, -9.81f * body_.mass), body_.pos);
@@ -277,7 +281,9 @@ void Glider::Update(float dt, const World& world) {
       if (airspeed > 2.0f) {
         const Vec3 vb = body_.rot.Transposed().RotateVec(airVel);
         const float beta = atan2f(vb.y, vb.x);  // sideslip, 0 in a straight glide
-        const float q = 0.5f * world.AirDensity(body_.pos) * airspeed * airspeed;
+        static float cachedDensity = -1.0f;
+        const float q = 0.5f * (cachedDensity > 0.0f ? cachedDensity : world.AirDensity(body_.pos)) *
+                        airspeed * airspeed;
         float arm = 0.0f;
         for (int i = 0; i != def_->numPanels; ++i)
           arm += def_->panels[i].area * def_->panels[i].span;
@@ -329,7 +335,7 @@ void Glider::Update(float dt, const World& world) {
 }
 
 //==============================================================================
-void Glider::ApplyPanelForces(float dt, const World& world, int i) {
+void Glider::ApplyPanelForces(float dt, const World& world, float airDensity, int i) {
   const GPanelDef& p = def_->panels[i];
   const GAerofoilDef& a = def_->aerofoils[p.aerofoil];
   PanelState& s = panels_[i];
@@ -417,7 +423,6 @@ void Glider::ApplyPanelForces(float dt, const World& world, int i) {
   else
     forceApplicationPoint -= s.tm.RowX() * flying * a.liftPosRev * p.chord * 0.5f;
 
-  const float airDensity = world.AirDensity(pos);
   const float dynamicPressure = 0.5f * airDensity * speedSq;
   const float liftForce = p.area * dynamicPressure * CL;
   const float dragForce = p.area * dynamicPressure * CD;

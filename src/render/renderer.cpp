@@ -414,7 +414,8 @@ void Renderer::Dot(int cx, int cy, int radius, uint16_t colour) {
 }
 
 //==============================================================================
-void Renderer::Image(int x, int y, int w, int h, const uint16_t* pixels) {
+void Renderer::Image(int x, int y, int w, int h, const uint16_t* pixels, uint16_t keyColour,
+                     bool useKey) {
   Overlay o;
   o.kind = Overlay::OV_IMAGE;
   o.x = (int16_t)x;
@@ -424,6 +425,8 @@ void Renderer::Image(int x, int y, int w, int h, const uint16_t* pixels) {
   o.colour = 0;
   o.scale = 1;
   o.img = pixels;
+  o.key = keyColour;
+  o.keyed = useKey;
   o.text[0] = 0;
   AddOverlay(o);
 }
@@ -526,7 +529,10 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
           const uint16_t* src = o.img + sy * o.w;
           for (int sx = 0; sx != o.w; ++sx) {
             const int x = o.x + sx;
-            if (x >= 0 && x < w_) dst[x] = src[sx];
+            if (x < 0 || x >= w_) continue;
+            const uint16_t c = src[sx];
+            if (o.keyed && c == o.key) continue;  // transparent: keep the scene
+            dst[x] = c;
           }
         }
         break;

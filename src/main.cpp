@@ -67,13 +67,19 @@ static const float kEyeHeight = 1.65f;  // PicaSim's observerHeight
 // eye, aimed at the model, with no ground and no horizon - just the model
 // against a flat background, so its orientation is readable at a glance.
 static const int PIP_W = 80, PIP_H = 48;
+static const uint16_t kPipKey = RGB565(255, 0, 255);  // transparency key
 static uint16_t pipBuf[PIP_W * PIP_H];
 static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 
 static ThermalField thermals;
 static FlightScore score;
 
-static const float PHYS_DT = 1.0f / 200.0f;
+// Physics at 100 Hz: the glider model is stable there (quality_test Q1b flies
+// every plane on every site for 20 s at this rate) and it halves the cost of
+// the step loop, which was starving the frame: at 200 Hz the loop needed more
+// steps than the 10-step cap allowed, so the whole simulation ran in slow
+// motion on the panel.
+static const float PHYS_DT = 1.0f / 100.0f;
 static const float kChaseFov = 0.9f;  // ~51 degrees vertical, the tuned chase lens
 
 //------------------------------------------------------------------------------
@@ -334,19 +340,20 @@ static void render_pip(Renderer& r) {
   if (settings.pip != 0) return;  // its own switch, independent of the camera
   Camera pc;
   pc.pos = pilotEye;
-  const float gliderRadius = GliderRadius(glider);
+  const float gliderSpan = 2.0f * GliderRadius(glider) * 0.9f;  // ~wing span
   float yaw, pitch;
   AimAngles(pilotEye, glider.Body().pos, pilotYaw, &yaw, &pitch);
   const float dist = (glider.Body().pos - pilotEye).Length();
   pc.forward = ForwardFromYawPitch(yaw, pitch);
   pc.up = Vec3(0, 0, 1);
   // Strong zoom: the model fills about half the little window at any range.
-  pc.fovY = ZoomViewFov(gliderRadius, dist);
+  pc.fovY = ZoomViewFovForSpan(gliderSpan, dist, (float)PIP_W / (float)PIP_H);
   pc.Update();
 
   r.BeginOffscreen(pc, PIP_W, PIP_H);
-  const uint16_t flat = RGB565(14, 18, 26);
-  r.SetSky(flat, flat);  // flat, level backdrop: no gradient, no horizon line
+  // Magenta is the transparency key: the blit skips it so the main scene shows
+  // through the window. No aeroplane colour comes close to it.
+  r.SetSky(kPipKey, kPipKey);
   r.ClearGroundBackdrop();
   const PlaneStyle& plane = PlaneInfo(settings.plane);
   DrawGlider(r, glider, plane.wing, plane.fuselage);
@@ -356,8 +363,12 @@ static void render_pip(Renderer& r) {
 //------------------------------------------------------------------------------
 static void blit_pip(Renderer& r) {
   if (settings.pip != 0) return;
-  r.FillRect(PIP_X - 1, PIP_Y - 1, PIP_W + 2, PIP_H + 2, RGB565(205, 215, 225));
-  r.Image(PIP_X, PIP_Y, PIP_W, PIP_H, pipBuf);
+  // Border first (a frame, not a backing), then the keyed blit over the scene.
+  r.FillRect(PIP_X - 1, PIP_Y - 1, PIP_W + 2, 1, RGB565(205, 215, 225));
+  r.FillRect(PIP_X - 1, PIP_Y + PIP_H, PIP_W + 2, 1, RGB565(205, 215, 225));
+  r.FillRect(PIP_X - 1, PIP_Y - 1, 1, PIP_H + 2, RGB565(205, 215, 225));
+  r.FillRect(PIP_X + PIP_W, PIP_Y - 1, 1, PIP_H + 2, RGB565(205, 215, 225));
+  r.Image(PIP_X, PIP_Y, PIP_W, PIP_H, pipBuf, kPipKey, true);
 }
 
 //------------------------------------------------------------------------------
@@ -615,15 +626,17 @@ void loop() {
   static uint32_t fpsFrames = 0;
   static float vario = 0;
   static uint32_t buildUs = 0, flushUs = 0, timedFrames = 0;
-  static uint32_t rasterUs = 0, pushUs = 0, pipUs = 0;
+  static uint32_t rasterUs = 0, pushUs = 0, pipUs = 0, inputUs = 0, loopUs = 0;
 
   const uint32_t nowUs = micros();
   const float realDt = (nowUs - lastUs) * 1e-6f;
   lastUs = nowUs;
   float dt = ClampToRange(realDt, 0.0f, 0.05f);
 
+  const uint32_t tIn0 = micros();
   read_input(glider.Crashed());
   glider.SetControls(channels);
+  inputUs += micros() - tIn0;
 
   // The menu pauses the flight: nothing crashes while a setting is being
   // changed, which matters on a small resistive panel. It closes itself when
@@ -655,6 +668,7 @@ void loop() {
     }
   }
 
+  loopUs += (uint32_t)(realDt * 1e6f);
   fpsAccum += realDt;
   fpsFrames++;
   if (fpsAccum > 0.5f) {
@@ -718,7 +732,7 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f ms flush %.1f ms (raster %.1f push %.1f pip %.1f)\n",
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f flush %.1f (raster %.1f push %.1f pip %.1f) in %.1f loop %.1f ms\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
                   ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL), fps, inputName, (unsigned)dsm.frames,
                   (unsigned)dsm.resync, (int)dsm.hi_res, dsm.ch[0], dsm.ch[1], dsm.ch[2],
@@ -732,8 +746,10 @@ void loop() {
                   timedFrames ? flushUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? rasterUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? pushUs / 1000.0f / timedFrames : 0.0f,
-                  timedFrames ? pipUs / 1000.0f / timedFrames : 0.0f);
-    buildUs = flushUs = rasterUs = pushUs = pipUs = 0;
+                  timedFrames ? pipUs / 1000.0f / timedFrames : 0.0f,
+                  timedFrames ? inputUs / 1000.0f / timedFrames : 0.0f,
+                  timedFrames ? loopUs / 1000.0f / timedFrames : 0.0f);
+    buildUs = flushUs = rasterUs = pushUs = pipUs = inputUs = loopUs = 0;
     timedFrames = 0;
   }
 #endif

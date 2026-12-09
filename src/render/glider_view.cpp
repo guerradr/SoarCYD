@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "../data/weasel_model.h"
 #include "../terrain.h"
 
 namespace {
@@ -64,65 +65,41 @@ Extents Airframe(const Glider& g) {
 }
 }  // namespace
 
-// Draws the actual physics panels, plus the few marks that tell a small model's
-// attitude at a glance: a vertical fin, a canopy, and red/green wing tips.
+// Draws the aeroplane from the simplified mesh baked out of PicaSim's own AC3D
+// model (tools/bake_model.py -> src/data/weasel_model.h). Every triangle is
+// shaded by its own normal, so the top is bright and the underside dark - the
+// strongest read on a 2.4 inch panel - and the wing tips are red and green.
 void DrawGlider(Renderer& r, const Glider& g, uint16_t wingColour, uint16_t fuselageColour) {
-  const Extents box = Airframe(g);
-  // Top bright, bottom dark: the single strongest "which way is up" cue.
-  const uint16_t top = wingColour;
-  const uint16_t bottom = ScaleColour(wingColour, 0.28f);
-  const uint16_t sides = ScaleColour(wingColour, 0.55f);
-  const uint16_t leading = ScaleColour(wingColour, 0.40f);
+  const Transform& body = g.Body().TM();
+  const uint16_t tipLeft = RGB565(255, 60, 60);   // +Y is left in PicaSim
+  const uint16_t tipRight = RGB565(60, 255, 60);
+  const uint16_t accent = fuselageColour;
 
-  for (int i = 0; i != g.NumPanels(); ++i) {
-    const GPanelDef& p = g.Def().panels[i];
-    const Transform& tm = g.Panel(i).tm;
-    // The panel origin is the centre of the chord at one end of the span, so
-    // shift by half a span before drawing. The visual thickness is exaggerated:
-    // a real wing is too thin to see.
-    const Transform shift(Mat3(), Vec3(0, p.span * 0.5f, 0));
-    const float thickness = Maximum(0.02f, p.chord * 0.16f);
-    AddSlab(r, shift * tm, Vec3(p.chord * 0.5f, p.span * 0.5f, thickness), top, bottom, sides,
-            leading);
-  }
-  for (int i = 0; i != g.Def().numFuselages; ++i) {
-    const GFuselageDef& f = g.Def().fuselages[i];
-    const Transform tm = f.tm * g.Body().TM();
-    AddSlab(r, tm, f.extents * 0.5f, fuselageColour, ScaleColour(fuselageColour, 0.3f),
-            ScaleColour(fuselageColour, 0.6f), ScaleColour(fuselageColour, 0.45f));
-  }
+  for (int i = 0; i != kModelTriCount; ++i) {
+    const uint16_t* t = kModelTris[i];
+    Vec3 p[3];
+    for (int k = 0; k != 3; ++k) {
+      const int16_t* v = kModelVerts[t[k]];
+      p[k] = body.TransformPoint(Vec3(v[0] * 0.001f, v[1] * 0.001f, v[2] * 0.001f));
+    }
+    uint16_t base = (t[3] == 0xFFFF) ? wingColour : accent;
+    // Wing tips: red on the left, green on the right, so roll reads at distance.
+    const int16_t* v0 = kModelVerts[t[0]];
+    const int16_t* v1 = kModelVerts[t[1]];
+    const int16_t* v2 = kModelVerts[t[2]];
+    const int tipMm = (v0[1] + v1[1] + v2[1]) / 3;
+    if (tipMm > 380 || tipMm < -380) base = tipMm > 0 ? tipLeft : tipRight;
 
-  const float len = box.maxX - box.minX;
-  const float span = box.maxY - box.minY;
-  const uint16_t finCol = RGB565(255, 150, 40);
-  const uint16_t canopyCol = RGB565(30, 45, 70);
-  const uint16_t leftTip = RGB565(255, 60, 60);   // +Y is left in PicaSim
-  const uint16_t rightTip = RGB565(60, 255, 60);
-
-  // Vertical fin at the tail: the clearest up/down and nose/tail cue there is.
-  {
-    const float finH = Maximum(0.10f, 0.55f * box.chord);
-    const Vec3 at(box.minX + 0.16f * len, 0.0f, finH * 0.5f);
-    AddSlab(r, Local(g, at), Vec3(0.10f * len, 0.010f, finH * 0.5f), finCol,
-            ScaleColour(finCol, 0.35f), ScaleColour(finCol, 0.6f), finCol);
+    // Top lit, underside dark. The flag is baked from the geometry because the
+    // mesh winding is not consistent enough to shade by normal.
+    const float shade = t[4] ? 1.0f : 0.42f;
+    const uint16_t c = ScaleColour(base, shade);
+    const int i0 = r.AddVertex(p[0]);
+    const int i1 = r.AddVertex(p[1]);
+    const int i2 = r.AddVertex(p[2]);
+    r.AddTriangle(i0, i1, i2, c);
   }
-  // Canopy: a dark bump on the nose.
-  {
-    const Vec3 at(box.maxX - 0.30f * len, 0.0f, box.thickness + 0.012f);
-    AddSlab(r, Local(g, at), Vec3(0.12f * len, 0.028f, 0.014f), canopyCol,
-            ScaleColour(canopyCol, 0.4f), ScaleColour(canopyCol, 0.6f), canopyCol);
-  }
-  // Wing tips: red left, green right, so roll direction reads at a distance.
-  {
-    const Vec3 halfTip(0.45f * box.chord, 0.02f, 0.55f * box.thickness);
-    AddSlab(r, Local(g, Vec3(0.0f, box.maxY - 0.02f, 0.0f)), halfTip, leftTip,
-            ScaleColour(leftTip, 0.4f), ScaleColour(leftTip, 0.6f), leftTip);
-    AddSlab(r, Local(g, Vec3(0.0f, box.minY + 0.02f, 0.0f)), halfTip, rightTip,
-            ScaleColour(rightTip, 0.4f), ScaleColour(rightTip, 0.6f), rightTip);
-  }
-  (void)span;
 }
-
 // Bounding radius of the airframe, for the auto zoom and the attitude window.
 // PicaSim asks AeroplaneGraphics::GetRenderBoundingRadius for the same thing.
 float GliderRadius(const Glider& g) {

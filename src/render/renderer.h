@@ -95,7 +95,11 @@ class Renderer {
   void Ring(int cx, int cy, int radius, uint16_t colour);
   void Dot(int cx, int cy, int radius, uint16_t colour);
   // Blits an RGB565 image (e.g. the attitude PIP) with no scaling.
-  void Image(int x, int y, int w, int h, const uint16_t* pixels);
+  // Blits an RGB565 image (e.g. the attitude window) with no scaling. Pixels
+  // equal to keyColour are skipped when useKey is set, so the scene shows
+  // through.
+  void Image(int x, int y, int w, int h, const uint16_t* pixels, uint16_t keyColour = 0,
+             bool useKey = false);
 
   static const int MAX_VERTS = 1100;  // per-face colours need 4 verts a face
   static const int MAX_TRIS = 1400;
@@ -116,6 +120,8 @@ class Renderer {
     uint16_t colour;
     uint8_t scale;
     const uint16_t* img;  // OV_IMAGE only
+    uint16_t key;         // OV_IMAGE: transparent colour
+    bool keyed;
     char text[32];
   };
 

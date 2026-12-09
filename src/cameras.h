@@ -112,4 +112,15 @@ inline float ZoomViewFov(float radius, float distance) {
   return 2.0f * atanf((2.0f * radius) / distance);
 }
 
+// Same idea, but framed by the WING SPAN across the window's width: a glider is
+// wide and thin, so a lens that fits its bounding ball leaves the wing as a few
+// pixels in a wide window. Filling the width makes the wing line, and therefore
+// the roll, readable at any distance.
+inline float ZoomViewFovForSpan(float span, float distance, float aspect, float fill = 0.9f) {
+  if (distance < 0.1f) distance = 0.1f;
+  const float halfAngle = atanf((span * 0.5f) / (distance * fill));
+  const float fovH = 2.0f * halfAngle;
+  return fovH / aspect;  // vertical field of view
+}
+
 #endif

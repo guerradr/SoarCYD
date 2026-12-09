@@ -33,7 +33,7 @@ struct Result {
 // stalls when it enters a thermal.
 static Result Fly(int plane, int site, float aileron, float elevator, bool withTerrain,
                   ThermalField* thermals, float seconds, bool pitchHold = false,
-                  bool wingLevel = false) {
+                  bool wingLevel = false, float physDt = 1.0f / 200.0f) {
   Terrain terrain;
   terrain.SetStyle(site);
   World world;
@@ -56,8 +56,8 @@ static Result Fly(int plane, int site, float aileron, float elevator, bool withT
   g.SetControls(ch);
   g.Relaunch(p, rot, PlaneInfo(plane).launchSpeed);
 
-  const float dt = 1.0f / 200.0f;
-  const int steps = (int)(seconds * 200.0f);
+  const float dt = physDt;
+  const int steps = (int)(seconds / physDt);
   float vSum = 0, vzSum = 0, bankSum = 0, rollPeak = 0;
   float pitchLate = 0;
   int n = 0, nLate = 0;
@@ -145,6 +145,29 @@ int main() {
     snprintf(buf, sizeof buf, "speed %.1f..%.1f m/s, worst mean bank %.0f deg, shortest flight %.1f s",
              minSpeed, maxSpeed, worstBank * 57.2958f, worstSeconds);
     printf("Q1 hands-off flight is stable on all sites: %s  %s\n", ok ? "PASS" : "FAIL", buf);
+    if (!ok) ++gFail;
+  }
+
+  // Q1b: the same at 100 Hz, the rate the game now runs at. A rigid body with
+  // aerofoil forces can go unstable when the step is doubled, so this is the
+  // gate that says the slower rate is safe before the device ever sees it.
+  {
+    bool ok = true;
+    float minSpeed = 1e9f, maxSpeed = 0.0f;
+    for (int p = 0; p != PlaneCount(); ++p) {
+      for (int s = 0; s != Terrain::kStyleCount; ++s) {
+        const Result g = Fly(p, s, 0.0f, 0.0f, true, nullptr, 20.0f, false, false, 1.0f / 100.0f);
+        if (g.crashed || g.speed < 6.0f || g.speed > 30.0f) {
+          ok = false;
+          printf("  %s on %s crashed at 100 Hz after %.1f s\\n", PlaneInfo(p).name,
+                 Terrain::StyleAt(s).name, g.seconds);
+        }
+        minSpeed = fminf(minSpeed, g.speed);
+        maxSpeed = fmaxf(maxSpeed, g.speed);
+      }
+    }
+    snprintf(buf, sizeof buf, "9 combinations, speed %.1f..%.1f m/s", minSpeed, maxSpeed);
+    printf("Q1b stable at 100 Hz on every site: %s  %s\\n", ok ? "PASS" : "FAIL", buf);
     if (!ok) ++gFail;
   }
 

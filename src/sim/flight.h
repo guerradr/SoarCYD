@@ -74,7 +74,7 @@ class Glider {
   void Relaunch(const Vec3& pos, const Mat3& rot, float speed);
 
  private:
-  void ApplyPanelForces(float dt, const World& world, int i);
+  void ApplyPanelForces(float dt, const World& world, float airDensity, int i);
   const GliderDef* def_ = nullptr;
   RigidBody body_;
   PanelState panels_[32];

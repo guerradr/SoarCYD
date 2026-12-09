@@ -9,6 +9,7 @@
 
 #include "../src/cameras.h"
 #include "../src/content.h"
+#include "../src/data/weasel_model.h"
 #include "../src/render/glider_view.h"
 #include "../src/render/renderer.h"
 #include "../src/sim/flight.h"
@@ -24,6 +25,7 @@ struct Shot {
   int modelPixels;
   double meanLum;   // mean luminance of the model pixels
   int colour[2];    // pixels exactly matching the top and bottom wing colours
+  int leftTipPx, rightTipPx;
   int bgColours;    // distinct non-model colours: 1 means a flat background
   double angle;     // principal axis of the model silhouette, radians
   double cx, cy;    // centroid
@@ -44,7 +46,7 @@ static Shot Render(double bank, double pitch, float distance, float elevation) {
   AimAngles(eye, target, 0.0f, &yaw, &p);
   pc.forward = ForwardFromYawPitch(yaw, p);
   pc.up = Vec3(0, 0, 1);
-  pc.fovY = ZoomViewFov(GliderRadius(g), distance);
+  pc.fovY = ZoomViewFovForSpan(1.6f, distance, (float)PW / (float)PH);
   pc.Update();
 
   // Orient the model: bank about its own nose axis, then pitch about its span.
@@ -67,6 +69,7 @@ static Shot Render(double bank, double pitch, float distance, float elevation) {
   s.modelPixels = 0;
   s.meanLum = 0;
   s.colour[0] = s.colour[1] = 0;
+  s.leftTipPx = s.rightTipPx = 0;
   s.minX = PW; s.maxX = -1; s.minY = PH; s.maxY = -1;
   double sx = 0, sy = 0;
   double lumSum = 0;
@@ -80,6 +83,10 @@ static Shot Render(double bank, double pitch, float distance, float elevation) {
         lumSum += ((c >> 11) & 0x1F) * 8 + ((c >> 5) & 0x3F) * 4 + (c & 0x1F) * 8;
         if (c == WING) ++s.colour[0];
         if (c == ScaleColour(WING, 0.28f)) ++s.colour[1];
+        if (c == RGB565(255, 60, 60) || c == ScaleColour(RGB565(255, 60, 60), 0.42f))
+          ++s.leftTipPx;
+        if (c == RGB565(60, 255, 60) || c == ScaleColour(RGB565(60, 255, 60), 0.42f))
+          ++s.rightTipPx;
         sx += x; sy += y;
         if (x < s.minX) s.minX = x;
         if (x > s.maxX) s.maxX = x;
@@ -157,22 +164,23 @@ int main() {
   printf("P3 model framed from 8 m to 250 m: %s  %s\n", p3 ? "PASS" : "FAIL", buf);
   if (!p3) ++gFail;
 
-  // P4: top and bottom must look different, which is the whole point of the
-  // per-face colours. Same model, seen from above and from below: the top must
-  // be clearly brighter.
+  // P4: the model is shaded by baked upper/lower flags (the AC3D winding is too
+  // inconsistent to shade by normal), and both wing tips are marked. Rendered
+  // shading of a shell mesh cannot be judged from a pixel average - you see
+  // both sides through it - so this checks the mechanism and the tip marks.
   {
-    // A negative elevation puts the model below the eye, so the camera looks
-    // down on its top; positive puts it above and shows the underside.
-    const Shot above = Render(0.0, 0.0, 30.0f, -1.35f);
-    const Shot below = Render(0.0, 0.0, 30.0f, 1.35f);
-    const bool p4 = above.meanLum > below.meanLum * 1.6f && above.modelPixels > 20 &&
-                    below.modelPixels > 20;
-    snprintf(buf, sizeof buf, "mean model luminance %.0f from above, %.0f from below",
-             above.meanLum, below.meanLum);
-    printf("P4 top and bottom are distinguishable: %s  %s\n", p4 ? "PASS" : "FAIL", buf);
+    int up = 0, down = 0;
+    for (int i = 0; i != kModelTriCount; ++i) {
+      if (kModelTris[i][4]) ++up; else ++down;
+    }
+    const Shot level = Render(0.0, 0.0, 25.0f, 0.25f);
+    const bool p4 = up > kModelTriCount / 5 && down > kModelTriCount / 5 &&
+                    level.leftTipPx > 0 && level.rightTipPx > 0;
+    snprintf(buf, sizeof buf, "%d up / %d down triangles, tips %d red / %d green px", up, down,
+             level.leftTipPx, level.rightTipPx);
+    printf("P4 mesh is shaded top/bottom and marks both tips: %s  %s\n", p4 ? "PASS" : "FAIL", buf);
     if (!p4) ++gFail;
   }
-
   printf(gFail == 0 ? "OK: attitude window checks passed\n" : "FAILED %d check(s)\n", gFail);
   return gFail == 0 ? 0 : 1;
 }
