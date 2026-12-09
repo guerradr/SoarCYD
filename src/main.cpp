@@ -233,6 +233,7 @@ static void touch_point(int sx, int sy, bool fresh, bool crashed) {
 
 static bool heldStick = false;  // synthetic finger held down (serial tool)
 static TouchAxes heldAxes = {0.0f, 0.0f};
+static bool rcElevFlipped = false;  // serial 'E': reverse a reversed TX
 
 // The menu pauses the flight so settings can be changed safely, which means an
 // accidental tap must never leave the game looking frozen: close it again on
@@ -259,7 +260,10 @@ static void read_input(bool crashed) {
   if (rcValid) {
     const float expo = kExpoLevels[settings.expo];
     channels[0] = -SbusMap(raw[0]) / 1024.0f;  // aileron
-    channels[1] = SbusMap(raw[1]) / 1024.0f;   // elevator
+    // The model wants a negative channel for "nose up", so the pilot's up maps
+    // through StickElevator. `rcElevFlipped` reverses a TX whose elevator
+    // channel is already reversed (serial 'E').
+    channels[1] = StickElevator((rcElevFlipped ? -1.0f : 1.0f) * SbusMap(raw[1]) / 1024.0f);
     channels[3] = SbusMap(raw[2]) / 1024.0f;   // throttle
     channels[2] = SbusMap(raw[3]) / 1024.0f;   // rudder
     // Expo: finer near centre, full throw at the ends.
@@ -271,7 +275,7 @@ static void read_input(bool crashed) {
     touchStick = heldAxes;
     if (!rcValid) {
       channels[0] = touchStick.ail;
-      channels[1] = touchStick.ele;
+      channels[1] = StickElevator(touchStick.ele);
     }
   }
   const bool down = touch.touched();
@@ -565,6 +569,10 @@ void loop() {
         Serial.printf("[touch] %d %d -> ail %.2f ele %.2f held %d\n", sx, sy, touchStick.ail,
                       touchStick.ele, (int)heldStick);
       }
+    }
+    if (c == 'E') {
+      rcElevFlipped = !rcElevFlipped;
+      Serial.printf("[input] RC elevator %s\n", rcElevFlipped ? "reversed" : "normal");
     }
     if (c == 'X') {
       heldStick = false;

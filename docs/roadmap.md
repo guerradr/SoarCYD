@@ -481,6 +481,38 @@ The first thermal tuning was too strong, and a parameter sweep showed why.
   proportional gain oscillates a 200 deg/s roll rate into an inverted dive.
   Both were fixed by measuring rates and settled states instead of means.
 
+## 13. v0.23: the elevator was inverted
+
+Found by the new quality gate, and it matters more than anything else in this
+session.
+
+`pc/ele_probe.cpp` steps the elevator from trim and traces the attitude:
+
+| channel | after 0.2 s | after 1.0 s |
+| --- | --- | --- |
+| +0.3 | -27 deg (nose down) | -83 deg |
+| -0.3 | -12 deg, then up | +80 deg |
+
+The baked wing model takes a **positive** elevator channel as nose-down. The
+game mapped "stick up" straight to a positive channel, so pulling back or
+dragging the finger up commanded a dive. The aileron had the same problem and
+was fixed in v0.19 after the owner reported it; the elevator was never checked.
+
+- `StickElevator(up)` in `src/sticks.h` negates, so up on any stick climbs. It
+  is applied to both the touch stick and the DSM2/S.Bus path.
+- Throw is reduced to 0.65 of full: at full stick the model rotated 35 degrees
+  in half a second, far too twitchy for a touch panel or a thumb. With 35 % expo
+  the game now gives about 17 degrees in half a second at 30 % stick.
+- Serial `E` reverses the RC elevator channel at runtime, for a transmitter
+  whose elevator channel is already reversed (their TX may have been
+  compensating for the inversion all along - one keypress settles it).
+- `cam_test E7` pins the mapping; `quality_test Q3/Q3b` pin the response:
+  1 s at half stick gives +83.7 / -55.0 degrees, 0.5 s at 30 % gives +25.7 /
+  -14.9 (ratio 1.5-1.7, which is the cambered section, not a fault).
+- Device: with the synthetic finger held up, altitude rose 67.6 -> 76.8 m and
+  then stalled as the input was held - the behaviour a pilot expects.
+
+
 
 
 

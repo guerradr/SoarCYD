@@ -305,6 +305,18 @@ int main() {
     if (!e3) ++gFail;
   }
 
+  // --- E7: elevator sign ------------------------------------------------
+  {
+    // The model takes a positive elevator channel as nose-down, so "up" must
+    // reach it negated, and the mapping must stay odd and full-throw.
+    const bool e7 = fabsf(StickElevator(1.0f) + kElevatorRate) < 1e-6f &&
+                    fabsf(StickElevator(-1.0f) - kElevatorRate) < 1e-6f &&
+                    StickElevator(0.0f) == 0.0f &&
+                    fabsf(StickElevator(0.3f) + 0.3f * kElevatorRate) < 1e-6f;
+    printf("E7 elevator sign: up stick -> negative channel  %s\n", e7 ? "PASS" : "FAIL");
+    if (!e7) ++gFail;
+  }
+
   printf(gFail == 0 ? "OK: chase camera checks passed\n" : "FAILED %d check(s)\n",
          gFail);
   return gFail == 0 ? 0 : 1;

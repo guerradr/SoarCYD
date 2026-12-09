@@ -9,6 +9,7 @@
 
 #include "../src/content.h"
 #include "../src/sim/flight.h"
+#include "../src/sticks.h"
 #include "../src/terrain.h"
 #include "../src/thermals.h"
 
@@ -172,19 +173,105 @@ int main() {
     if (!(ok && responsive)) ++gFail;
   }
 
-  // Q3: elevator symmetry, measured as a settled attitude in calm air.
+  // Q3: elevator authority and symmetry over one second. Measured on the
+  // initial response, because a held elevator eventually stalls the model and
+  // the attitude after 5 s says more about the stall than about the control.
   {
-    const Result up = Fly(0, 0, 0.0f, 0.3f, false, nullptr, 5.0f);
-    const Result mid = Fly(0, 0, 0.0f, 0.0f, false, nullptr, 5.0f);
-    const Result down = Fly(0, 0, 0.0f, -0.3f, false, nullptr, 5.0f);
-    const float u = up.pitchEnd * 57.2958f, m = mid.pitchEnd * 57.2958f,
-                d = down.pitchEnd * 57.2958f;
-    const bool effective = (u - m) > 2.0f && (m - d) > 2.0f;
-    const bool symmetric = fabsf((u - m) - (m - d)) < 0.3f * fmaxf(u - m, m - d) + 0.5f;
-    snprintf(buf, sizeof buf, "pitch %+.1f / %+.1f / %+.1f deg (up/centre/down)", u, m, d);
-    printf("Q3 elevator is symmetric and effective: %s  %s\n",
-           (effective && symmetric) ? "PASS" : "FAIL", buf);
-    if (!(effective && symmetric)) ++gFail;
+    struct Step {
+      float dPitch;
+      bool crashed;
+    };
+    auto Tap = [](float channel, float seconds) {
+      Terrain terrain;
+      terrain.SetStyle(0);
+      World world;
+      world.terrain = &terrain;
+      world.turbulence = 0.0f;
+      Vec3 sitePos, uphill;
+      terrain.LaunchSite(&sitePos, &uphill);
+      world.wind = uphill * 6.0f;
+      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + 25.0f);
+      const Vec3 contour(-uphill.y, uphill.x, 0);
+      const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+      Glider g;
+      g.Init(PlaneDef(0), p, rot);
+      g.SetYawDamper(1.0f);
+      float ch[10] = {0};
+      g.SetControls(ch);
+      g.Relaunch(p, rot, 10.0f);
+      const float dt = 1.0f / 200.0f;
+      for (int i = 0; i != 400; ++i) g.Update(dt, world);  // settle
+      const float before = asinf(fmaxf(-1.0f, fminf(1.0f, g.Body().rot.RowX().z)));
+      ch[1] = channel;
+      g.SetControls(ch);
+      for (int i = 0; i != (int)(seconds * 200.0f); ++i) g.Update(dt, world);
+      Step st;
+      st.dPitch = (asinf(fmaxf(-1.0f, fminf(1.0f, g.Body().rot.RowX().z))) - before) * 57.2958f;
+      st.crashed = g.Crashed();
+      return st;
+    };
+    const Step up = Tap(StickElevator(0.5f), 1.0f);
+    const Step down = Tap(StickElevator(-0.5f), 1.0f);
+    // Direction and useful authority, not symmetry: the cambered section really
+    // does pitch up more readily than down (measured 1.5-1.7x), which is normal
+    // for a glider wing. A ratio outside 0.4-2.0 would mean something is broken.
+    const float ratio = fabsf(up.dPitch) / fmaxf(fabsf(down.dPitch), 1e-3f);
+    const bool effective = up.dPitch > 15.0f && down.dPitch < -8.0f && up.dPitch < 110.0f &&
+                           down.dPitch > -90.0f;
+    const bool balanced = ratio > 0.4f && ratio < 2.0f;
+    snprintf(buf, sizeof buf, "1 s at half stick: up %+.1f / down %+.1f deg (ratio %.2f)",
+             up.dPitch, down.dPitch, ratio);
+    printf("Q3 elevator is effective and sane: %s  %s\n",
+           (effective && balanced && !up.crashed && !down.crashed) ? "PASS" : "FAIL", buf);
+    if (!(effective && balanced && !up.crashed && !down.crashed)) ++gFail;
+  }
+
+  // Q3b: the feel of a third of the stick in half a second. This also pins the
+  // stick polarity: "up" must pitch up (StickElevator negates, because the model
+  // takes a positive elevator channel as nose-down).
+  {
+    struct Quick {
+      float dPitch;
+      bool crashed;
+    };
+    auto Step2 = [](float channel) {
+      Terrain terrain;
+      terrain.SetStyle(0);
+      World world;
+      world.terrain = &terrain;
+      world.turbulence = 0.0f;
+      Vec3 sitePos, uphill;
+      terrain.LaunchSite(&sitePos, &uphill);
+      world.wind = uphill * 6.0f;
+      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + 25.0f);
+      const Vec3 contour(-uphill.y, uphill.x, 0);
+      const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+      Glider g;
+      g.Init(PlaneDef(0), p, rot);
+      g.SetYawDamper(1.0f);
+      float ch[10] = {0};
+      g.SetControls(ch);
+      g.Relaunch(p, rot, 10.0f);
+      const float dt = 1.0f / 200.0f;
+      for (int i = 0; i != 400; ++i) g.Update(dt, world);  // settle
+      const float before = asinf(fmaxf(-1.0f, fminf(1.0f, g.Body().rot.RowX().z)));
+      ch[1] = channel;
+      g.SetControls(ch);
+      for (int i = 0; i != 100; ++i) g.Update(dt, world);  // 0.5 s
+      Quick q;
+      q.dPitch = (asinf(fmaxf(-1.0f, fminf(1.0f, g.Body().rot.RowX().z))) - before) * 57.2958f;
+      q.crashed = g.Crashed();
+      return q;
+    };
+    const Quick up = Step2(StickElevator(0.3f));
+    const Quick down = Step2(StickElevator(-0.3f));
+    const float ratio = fabsf(up.dPitch) / fmaxf(fabsf(down.dPitch), 1e-3f);
+    const bool ok = !up.crashed && !down.crashed && up.dPitch > 4.0f && up.dPitch < 30.0f &&
+                    down.dPitch < -2.0f && down.dPitch > -25.0f && ratio > 0.4f && ratio < 2.0f;
+    snprintf(buf, sizeof buf, "0.5 s at 30%% stick: up %+.1f / down %+.1f deg (ratio %.2f)",
+             up.dPitch, down.dPitch, ratio);
+    printf("Q3b pitch response is firm but not a loop: %s  %s\n", ok ? "PASS" : "FAIL", buf);
+    if (!ok) ++gFail;
   }
 
   // Q4: a thermal on the flight path carries the model up.

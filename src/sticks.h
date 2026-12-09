@@ -9,6 +9,17 @@ inline float StickExpo(float x, float e = 0.35f) {
   return x * (1.0f - e + e * x * x);
 }
 
+// The baked wing model takes a POSITIVE elevator channel as nose-down (measured
+// with pc/ele_probe.cpp: channel +0.3 pitches to -83 degrees in one second,
+// channel -0.3 to +80). So "up" on any stick has to become a negative channel;
+// without this, pulling the stick back dives.
+// The throw is also reduced: at full stick the model rotates 35 degrees in half
+// a second, which is far too twitchy for a touch stick or a thumb. 0.65 puts
+// 30 % stick at about 23 degrees in half a second (Q3b).
+constexpr float kElevatorRate = 0.65f;
+
+inline float StickElevator(float up) { return -up * kElevatorRate; }
+
 // Virtual stick from a touch point on the panel. Right is positive aileron
 // (roll right), up is positive elevator (climb): the two axes the touch stick
 // had backwards in v0.18.
