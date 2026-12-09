@@ -59,8 +59,9 @@ static ChaseCam chase;
 // the terrain at the launch point. It never moves during a flight, so the ridge
 // hides the model exactly as it would in life.
 static Vec3 pilotEye;
-static float pilotYaw = 0.0f;  // last heading, used when the model is overhead
-static const float kEyeHeight = 1.7f;
+static float pilotYaw = 0.0f;    // smoothed aim heading
+static float pilotPitch = 0.0f;  // smoothed aim pitch
+static const float kEyeHeight = 1.65f;  // PicaSim's observerHeight
 
 // The attitude picture-in-picture: a small window rendered from the SAME pilot
 // eye, aimed at the model, with no ground and no horizon - just the model
@@ -101,6 +102,7 @@ static void launch() {
   // throw.
   pilotEye = Vec3(site.x, site.y, terrain.Height(site.x, site.y) + kEyeHeight);
   pilotYaw = atan2f(rot.RowX().y, rot.RowX().x);
+  pilotPitch = 0.0f;
 }
 
 //------------------------------------------------------------------------------
@@ -133,6 +135,7 @@ static void load_settings() {
   settings.turbulence = prefs.getUChar("turb", settings.turbulence);
   settings.expo = prefs.getUChar("expo", settings.expo);
   settings.view = prefs.getUChar("view", settings.view);
+  settings.pip = prefs.getUChar("pip", settings.pip);
   score.best = (float)prefs.getUShort("best", 0);
   // Guard against a stale or hand-edited NVS blob.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
@@ -140,7 +143,8 @@ static void load_settings() {
   settings.wind = ClampToRange(settings.wind, 0, 4);
   settings.turbulence = ClampToRange(settings.turbulence, 0, 2);
   settings.expo = ClampToRange(settings.expo, 0, 2);
-  settings.view = ClampToRange(settings.view, 0, 2);
+  settings.view = ClampToRange(settings.view, 0, 1);
+  settings.pip = ClampToRange(settings.pip, 0, 1);
 }
 
 //------------------------------------------------------------------------------
@@ -151,6 +155,7 @@ static void save_settings() {
   prefs.putUChar("turb", (uint8_t)settings.turbulence);
   prefs.putUChar("expo", (uint8_t)settings.expo);
   prefs.putUChar("view", (uint8_t)settings.view);
+  prefs.putUChar("pip", (uint8_t)settings.pip);
   prefs.putUShort("best", (uint16_t)(score.best + 0.5f));
 }
 
@@ -175,7 +180,8 @@ static void apply_settings(int action) {
   settings.wind = ClampToRange(settings.wind, 0, 4);
   settings.turbulence = ClampToRange(settings.turbulence, 0, 2);
   settings.expo = ClampToRange(settings.expo, 0, 2);
-  settings.view = ClampToRange(settings.view, 0, 2);
+  settings.view = ClampToRange(settings.view, 0, 1);
+  settings.pip = ClampToRange(settings.pip, 0, 1);
   if (action & (kMenuScenery | kMenuReset)) terrain.SetStyle(settings.scenery);
   if (action & (kMenuScenery | kMenuWind | kMenuTurbulence | kMenuReset)) init_world();
   if (action & (kMenuPlane | kMenuReset)) {
@@ -188,10 +194,11 @@ static void apply_settings(int action) {
     chase.Reset(camera);
   }
   save_settings();
-  Serial.printf("[menu] plane %s, view %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
+  Serial.printf("[menu] plane %s, view %s, attitude %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
                 PlaneInfo(settings.plane).name, kViewNames[settings.view],
-                Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
-                kTurbulenceLevels[settings.turbulence], kExpoLevels[settings.expo]);
+                kPipNames[settings.pip], Terrain::StyleAt(settings.scenery).name,
+                kWindSpeeds[settings.wind], kTurbulenceLevels[settings.turbulence],
+                kExpoLevels[settings.expo]);
 }
 
 //------------------------------------------------------------------------------
@@ -294,23 +301,27 @@ static void read_input(bool crashed) {
 //------------------------------------------------------------------------------
 static void update_camera(float dt) {
   const Vec3 target = glider.Body().pos;
-  if (settings.view == 2) {
-    // Ground pilot eye: aimed at the model, zoomed by distance, with the fov
-    // widened whenever needed so the horizon (the ground reference) can never
-    // leave the frame.
-    const PilotAim aim = AimPilotCamera(pilotEye, target, 1.5f, 0.30f, 0.05f, 1.40f, SCR_H,
-                                        10.0f, pilotYaw);
-    pilotYaw = atan2f(aim.forward.y, aim.forward.x);
+  if (settings.view == 1) {
+    // PicaSim's ground view: a fixed 1.65 m eye, a lens that blends from 70 deg
+    // toward "just covers the model", and an aim lowered by a fraction of the
+    // model's height so the horizon stays in the frame (see src/cameras.h).
+    GroundView gv;
+    const PilotAim aim =
+        AimPilotCamera(pilotEye, target, GliderRadius(glider), gv, pilotYaw);
+
+    // PicaSim smooths the camera target with mGroundViewLag (0.1 s).
+    const float k = LagBlend(gv.lag);
+    pilotYaw += ChaseCam::AngleDelta(atan2f(aim.forward.y, aim.forward.x), pilotYaw) *
+                (1.0f - expf(-dt / k));
+    pilotPitch += (aim.pitch - pilotPitch) * (1.0f - expf(-dt / k));
+
     camera.pos = pilotEye;
-    camera.forward = aim.forward;
+    camera.forward = ForwardFromYawPitch(pilotYaw, pilotPitch);
     camera.up = Vec3(0, 0, 1);
     camera.fovY = aim.fovY;
     camera.Update();
     return;
   }
-  // Chase camera: constant model size and a fixed down tilt, so the horizon is
-  // always in frame by construction. The fov is restored here because the pilot
-  // view changes it.
   chase.Update(target, glider.Body().vel, glider.Body().rot.RowX(), dt, &camera);
   camera.fovY = kChaseFov;
 }
@@ -320,16 +331,17 @@ static void update_camera(float dt) {
 // no ground and no horizon. Uses the frame's own renderer before the main
 // geometry is collected, so no second copy of its arrays is needed.
 static void render_pip(Renderer& r) {
-  if (settings.view != 0) return;  // window only in the Chase+PIP view
+  if (settings.pip != 0) return;  // its own switch, independent of the camera
   Camera pc;
   pc.pos = pilotEye;
+  const float gliderRadius = GliderRadius(glider);
   float yaw, pitch;
   AimAngles(pilotEye, glider.Body().pos, pilotYaw, &yaw, &pitch);
   const float dist = (glider.Body().pos - pilotEye).Length();
   pc.forward = ForwardFromYawPitch(yaw, pitch);
   pc.up = Vec3(0, 0, 1);
   // Strong zoom: the model fills about half the little window at any range.
-  pc.fovY = ZoomFov(1.5f, 0.55f, dist, 0.0087f, 0.80f);
+  pc.fovY = ZoomViewFov(gliderRadius, dist);
   pc.Update();
 
   r.BeginOffscreen(pc, PIP_W, PIP_H);
@@ -343,7 +355,7 @@ static void render_pip(Renderer& r) {
 
 //------------------------------------------------------------------------------
 static void blit_pip(Renderer& r) {
-  if (settings.view != 0) return;
+  if (settings.pip != 0) return;
   r.FillRect(PIP_X - 1, PIP_Y - 1, PIP_W + 2, PIP_H + 2, RGB565(205, 215, 225));
   r.Image(PIP_X, PIP_Y, PIP_W, PIP_H, pipBuf);
 }
@@ -417,10 +429,15 @@ static void queue_hud(Renderer& r, float fps, float vario) {
   snprintf(buf, sizeof buf, "T %s  best %s", t, b);
   r.Text(3, 40, buf, score.BeatsBest() ? TFT_GREEN : TFT_WHITE, 1);
 
-  r.FillRect(SCR_W - 60, 0, 60, 9, bg);
   // Right-aligned left of the attitude window, which owns the top-right corner.
-  r.Text(SCR_W - PIP_W - 10 - (int)strlen(inputName) * 6, 2, inputName,
-         rcValid ? TFT_GREEN : TFT_YELLOW, 1);
+  // The black backing is sized to the text: a spare fixed-width box used to
+  // leave a black stripe on the panel when the window was off.
+  {
+    const int nameW = (int)strlen(inputName) * 6;
+    const int nameX = SCR_W - PIP_W - 10 - nameW;
+    r.FillRect(nameX - 1, 1, nameW + 2, 9, bg);
+    r.Text(nameX, 2, inputName, rcValid ? TFT_GREEN : TFT_YELLOW, 1);
+  }
 
   r.FillRect(SCR_W - 45, SCR_H - 9, 45, 9, bg);
   snprintf(buf, sizeof buf, "%.0f fps", fps);
@@ -553,8 +570,12 @@ void loop() {
       lastTouchMs = millis();
     }
     if (c == 'V') {
-      settings.view = (settings.view + 1) % 3;
+      settings.view = (settings.view + 1) % 2;
       apply_settings(kMenuView);
+    }
+    if (c == 'Z') {  // PicaSim's zoom-view key
+      settings.pip = (settings.pip + 1) % 2;
+      apply_settings(kMenuPip);
     }
     if (c == 'S') {
       // Synthetic finger: S <x> <y> in screen pixels, same path as a tap.

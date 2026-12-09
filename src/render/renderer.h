@@ -97,7 +97,7 @@ class Renderer {
   // Blits an RGB565 image (e.g. the attitude PIP) with no scaling.
   void Image(int x, int y, int w, int h, const uint16_t* pixels);
 
-  static const int MAX_VERTS = 800;
+  static const int MAX_VERTS = 1100;  // per-face colours need 4 verts a face
   static const int MAX_TRIS = 1400;
   static const int MAX_CLIPPED = 64;
   static const int MAX_OVERLAYS = 48;

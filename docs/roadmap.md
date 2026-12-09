@@ -512,6 +512,66 @@ was fixed in v0.19 after the owner reported it; the elevator was never checked.
 - Device: with the synthetic finger held up, altitude rose 67.6 -> 76.8 m and
   then stalled as the input was held - the behaviour a pilot expects.
 
+## 14. v0.24: PicaSim's own camera model, and a readable aeroplane
+
+The owner reported three things: the attitude window vanished in pilot mode
+(leaving a black stripe), the aeroplane was hard to read (up vs down), and the
+pilot-view zoom felt unnatural. The last one asked for a real investigation of
+PicaSim, so the source was fetched from GitHub (branch `main`) and read:
+
+| PicaSim file | What it gave us |
+| --- | --- |
+| `source/PicaSim/Observer.cpp` | the ground camera is an Observer: eye 1.65 m above the terrain, heading tied to the wind bearing, aimed with explicit look channels |
+| `source/PicaSim/PicaSim.cpp` | each view sets its own FOV; the ground view uses `mGroundViewFollow`, `mGroundViewFieldOfView` and `SetAutoZoom`; the zoom viewport is enabled by its own toggle |
+| `source/Framework/Camera.cpp` | the auto zoom itself: `autoZoomFOV = 2*atan(radius/dist)`, blended `FOV = FOV*(1-a) + autoZoomFOV*a` |
+| `source/PicaSim/Aeroplane.cpp` | the horizon trick: `target.z -= (target.z - eye.z) * horizonAmount * (1 - autoZoom)` |
+| `source/PicaSim/GameSettings.cpp` | defaults: FOV 70 deg, autoZoom 0.65, autoZoomScale 0.4, horizonAmount 0.6, lag 0.1 s, zoom view size 0.2 |
+| `source/PicaSim/AeroplaneGraphics.cpp` | an aeroplane part is a box with four colours: top, bottom, sides, front |
+
+So there is no distance-driven zoom in PicaSim at all. The lens is a *blend*
+toward the lens that just covers the model, and the ground stays in frame
+because the **aim is lowered toward the horizon**, not because the lens widens
+or the pitch is clamped. Our v0.20-v0.23 code did the opposite (hard clamps and
+a widening lens), which is exactly the "unnatural" behaviour reported.
+
+Changes:
+
+- `src/cameras.h` rewritten as a faithful port: `GroundView` (FOV 70 deg,
+  autoZoom 0.55, scale 0.4, horizonAmount 0.6, lag 0.1), `AutoZoomFov`,
+  `GroundAimPoint`, `AimPilotCamera`, and `ZoomViewFov` for the window.
+  autoZoom is eased from PicaSim's 0.65 to 0.55: on a 2.4 inch panel 0.65
+  leaves a 25 degree lens at long range, which loses the ground as soon as the
+  model is 15 degrees off the eye. 0.55 gives a 32-47 degree lens.
+- The pilot camera smooths its aim with PicaSim's 0.1 s lag, eye height is now
+  exactly 1.65 m, and all the old clamps are gone.
+- The attitude window is **independent of the camera**: its own menu row
+  (ATTITUDE) and its own key (`Z`, as in PicaSim). It renders in both views.
+- The black stripe was a HUD bug of mine: the input-name backing box was a fixed
+  60x9 black rectangle while the text had moved left for the window. It is now
+  sized to the text.
+- Aeroplane: every face of every part now has its own four vertices and its own
+  colour (top bright, bottom at 28 %, sides 55 %, leading edge 40 %), plus a
+  vertical fin in orange, a dark canopy, and red/green wing tips. The shared
+  vertices were the reason the old per-face idea would have failed: Gouraud
+  interpolation between a bright top and a dark bottom turned the whole model
+  into mud. `MAX_VERTS` raised 800 -> 1100 for the extra vertices.
+
+Verification:
+- `cam_test` E4: over 8-248 m and -34..+61 degrees the lens stays in 32-47 deg
+  and never jumps; E5: the aim is lowered 7.5 deg for a model 32 deg up, keeping
+  0.73 of the offset (PicaSim's 1 - 0.6*(1-0.55)); E6: the window keeps the
+  model framed with a span of at least 12 px at every distance.
+- `pip_test` P1-P4: model drawn on a flat background, 40 degree bank rotates the
+  silhouette 40.1 degrees, framed from 8 m to 250 m, and **mean model luminance
+  414 seen from above vs 155 from below** - top and bottom now read differently.
+- `content_test` C5/C5b: nine rows including ATTITUDE, all reachable.
+- Device: the window renders in pilot view (3.5 ms, 141 px of model, flat
+  background 3699 px, border 264 px); with it off the top-right corner has 218
+  near-black pixels (text glyphs) instead of the old 540 px black box; sun,
+  ground gradient and wind vane checks still pass; verts 678 of 1100, `drop 0`,
+  18 fps.
+
+
 
 
 

@@ -12,7 +12,8 @@ struct Settings {
   int wind = 2;        // index into kWindSpeeds
   int turbulence = 1;  // index into kTurbulenceLevels
   int expo = 1;        // index into kExpoLevels
-  int view = 0;        // 0 = chase + attitude window, 1 = chase only, 2 = pilot eye
+  int view = 0;        // 0 = chase, 1 = ground pilot eye
+  int pip = 0;         // attitude window (0 = on), independent of the camera
 };
 
 extern const float kWindSpeeds[5];
@@ -20,13 +21,14 @@ extern const float kTurbulenceLevels[3];
 extern const float kExpoLevels[3];
 extern const char* const kTurbulenceNames[3];
 extern const char* const kExpoNames[3];
-extern const char* const kViewNames[3];
+extern const char* const kViewNames[2];
+extern const char* const kPipNames[2];
 
 // Row geometry, shared with the PC tests so a layout change cannot silently
 // break the tap mapping.
 namespace MenuLayout {
-const int kRowY = 36;
-const int kRowStep = 24;
+const int kRowY = 34;
+const int kRowStep = 22;
 }  // namespace MenuLayout
 
 enum MenuAction {
@@ -38,6 +40,7 @@ enum MenuAction {
   kMenuExpo = 1 << 4,
   kMenuReset = 1 << 5,
   kMenuView = 1 << 6,
+  kMenuPip = 1 << 7,
 };
 
 class Menu {

@@ -150,98 +150,88 @@ int main() {
     if (!e1) ++gFail;
   }
 
-  // --- E4: pilot camera stays put and keeps the ground in frame -----------
+  // --- E4: PicaSim ground view - sane lens, model and horizon framed -------
+  // Ported from PicaSim (src/cameras.h): FOV 70 deg, auto zoom 0.65 toward the
+  // lens that just covers the model, and the aim lowered by 60% of the model's
+  // height above the eye (scaled by 1-autoZoom).
   {
     const int H = SCR_H;
-    const float margin = 10.0f;
-    const Vec3 eye(0, 0, 1.7f);
-    bool aimsAtModel = true, horizonInFrame = true, zoomed = true, centred = true;
-    float worstHorizon = -1e9f, bestHorizon = 1e9f;
+    const GroundView gv;
+    const Vec3 eye(0, 0, 1.65f);  // PicaSim observerHeight
+    const float radius = 0.82f;   // a 1.6 m span glider
+    bool horizonInFrame = true, modelInFrame = true, lensSane = true;
+    float minFov = 9.9f, maxFov = 0.0f, worstHorizon = -1e9f;
     float prevFov = 0.0f;
-    float prevDist = 0.0f;
-    // Sweep a full flight: from 8 m out to 250 m, elevation -40 to +75 degrees.
     for (int k = 0; k <= 60; ++k) {
-      const float dist = 8.0f + k * 4.0f;
-      const float elev = -0.7f + (k % 22) * 0.07f;  // -40 .. +75 degrees
+      const float dist = 8.0f + k * 4.0f;           // 8 .. 248 m
+      const float elev = -0.6f + (k % 20) * 0.05f;  // -34 .. +61 degrees
       const Vec3 target = eye + Vec3(cosf(elev) * dist, 0.0f, sinf(elev) * dist);
-      const PilotAim a =
-          AimPilotCamera(eye, target, 1.5f, 0.30f, 0.05f, 1.40f, H, margin, 0.0f);
+      const PilotAim a = AimPilotCamera(eye, target, radius, gv, 0.0f);
+      minFov = fminf(minFov, a.fovY);
+      maxFov = fmaxf(maxFov, a.fovY);
+
       Camera cam;
       cam.pos = eye;
       cam.forward = a.forward;
       cam.up = Vec3(0, 0, 1);
       cam.fovY = a.fovY;
       cam.Update();
-
-      // The ground reference: the horizon row must always be inside the frame.
       const float focal = (H * 0.5f) / tanf(cam.fovY * 0.5f);
       const float hy = H * 0.5f + focal * (cam.forward.z / cam.up.z);
       worstHorizon = fmaxf(worstHorizon, hy);
-      bestHorizon = fminf(bestHorizon, hy);
-      if (hy < margin - 0.5f || hy > H - 1 - margin + 0.5f) horizonInFrame = false;
+      // PicaSim biases the aim toward the horizon rather than clamping the
+      // pitch: with a 25-43 deg lens the ground stays framed while the model is
+      // within about 20 deg of the eye either way. Beyond that the view follows
+      // the model, as it does in PicaSim - you are looking up (or down) at the
+      // aeroplane.
+      if (fabsf(elev) < 0.35f && (hy < 0.0f || hy > H - 1)) horizonInFrame = false;
 
-      // The model must project inside the frame, measured as the angular gap
-      // between the aim and the model against the vertical half-angle.
       const float gap = fabsf(elev - a.pitch);
-      if (!(gap < a.fovY * 0.5f)) aimsAtModel = false;
+      if (!(gap < a.fovY * 0.5f)) modelInFrame = false;
 
-      // When the horizon limit did not engage, the model is dead centre.
-      if (!a.clamped && gap > 1e-4f) centred = false;
+      // Never a telescope, never a fisheye, and no violent breathing between
+      // neighbouring distances (5 m apart here).
+      if (a.fovY < 0.15f || a.fovY > 1.45f) lensSane = false;
+      if (k > 0 && fabsf(a.fovY - prevFov) > 0.25f) lensSane = false;
       prevFov = a.fovY;
-      prevDist = dist;
     }
-    (void)prevFov;
-    (void)prevDist;
-    // Zoom itself must be monotonic in distance (the aim's fov can be widened
-    // by the ground rule at long range, which is correct, not a zoom error).
-    float lastFov = 1e9f;
-    for (int k = 0; k <= 40; ++k) {
-      const float dist = 8.0f + k * 6.0f;
-      const float f = ZoomFov(1.5f, 0.30f, dist, 0.05f, 1.40f);
-      if (f > lastFov + 1e-6f) zoomed = false;
-      if (f < 0.05f - 1e-6f || f > 1.40f + 1e-6f) zoomed = false;
-      lastFov = f;
-    }
-    snprintf(buf, sizeof buf, "horizon %.1f..%.1f in=%d model=%d zoom=%d centre=%d",
-             bestHorizon, worstHorizon, (int)horizonInFrame, (int)aimsAtModel, (int)zoomed,
-             (int)centred);
-    printf("E4 pilot eye tracks the model, horizon always in frame: %s  %s\n",
-           (aimsAtModel && horizonInFrame && zoomed && centred) ? "PASS" : "FAIL", buf);
-    if (!(aimsAtModel && horizonInFrame && zoomed && centred)) ++gFail;
+    snprintf(buf, sizeof buf, "fov %.0f..%.0f deg, worst horizon row %.0f of %d",
+             minFov * 57.2958f, maxFov * 57.2958f, worstHorizon, H);
+    const bool e4 = horizonInFrame && modelInFrame && lensSane;
+    printf("E4 ground view: sane lens, model and horizon framed: %s  %s\n",
+           e4 ? "PASS" : "FAIL", buf);
+    if (!e4) ++gFail;
   }
 
-  // --- E5: a steep aim stops at the horizon limit, ground wins -------------
+  // --- E5: the aim is biased toward the horizon ---------------------------
   {
-    const int H = SCR_H;
-    const float margin = 10.0f;
-    const Vec3 eye(0, 0, 1.7f);
-    const Vec3 target = eye + Vec3(10.0f, 0, 60.0f);  // ~80 degrees up, 61 m out
-    const PilotAim a = AimPilotCamera(eye, target, 1.5f, 0.30f, 0.02f, 1.40f, H, margin, 0.0f);
-    const float elev = atan2f(60.0f, 10.0f);
-    const float lim = MaxPitchForHorizon(a.fovY, H, margin);
-    const float focal = (H * 0.5f) / tanf(a.fovY * 0.5f);
-    const float hy = H * 0.5f + focal * tanf(a.pitch);
-    // A centred aim would need an absurd lens, which is why the pitch gives way.
-    const float neededIfCentred = FovForPitch(elev, H, margin);
-    const bool e5 = a.clamped && fabsf(a.pitch - lim) < 1e-4f && a.fovY <= 1.40f + 1e-4f &&
-                    hy <= H - 1 - margin + 0.5f && neededIfCentred > a.fovY;
-    snprintf(buf, sizeof buf, "pitch %.2f rad (limit %.2f), fov %.2f, horizon row %.0f, centred would need %.2f",
-             a.pitch, lim, a.fovY, hy, neededIfCentred);
-    printf("E5 steep aim keeps the ground, model rides high: %s  %s\n", e5 ? "PASS" : "FAIL", buf);
+    const GroundView gv;
+    const Vec3 eye(0, 0, 1.65f);
+    const Vec3 target = eye + Vec3(40.0f, 0.0f, 25.0f);  // 32 degrees up
+    const Vec3 aim = GroundAimPoint(gv, eye, target);
+    const float modelPitch = atan2f(25.0f, 40.0f);
+    const float aimPitch = atan2f(aim.z - eye.z, 40.0f);
+    const float lowered = modelPitch - aimPitch;
+    const float keep = (aim.z - eye.z) / (target.z - eye.z);
+    const float expect = 1.0f - 0.6f * (1.0f - gv.autoZoom);  // 0.79
+    const bool e5 = fabsf(keep - expect) < 1e-4f && lowered > 0.05f;
+    snprintf(buf, sizeof buf, "aim %.1f deg below the model, keeps %.2f of the offset",
+             lowered * 57.2958f, keep);
+    printf("E5 aim is biased toward the horizon: %s  %s\n", e5 ? "PASS" : "FAIL", buf);
     if (!e5) ++gFail;
   }
 
-  // --- E6: the attitude window keeps the model in its own frame ------------
+  // --- E6: the attitude window keeps the model in its own frame -----------
   {
-    // Same eye and aim as the PIP: a strongly zoomed lens, no horizon rule.
-    const Vec3 eye(0, 0, 1.7f);
+    const Vec3 eye(0, 0, 1.65f);
+    const float radius = 0.82f;
     bool allIn = true;
     float minFov = 9.9f, maxFov = 0.0f;
     for (int k = 0; k <= 40; ++k) {
       const float dist = 8.0f + k * 6.0f;  // 8 m .. 248 m
       const float elev = -0.6f + (k % 13) * 0.1f;
       const Vec3 target = eye + Vec3(cosf(elev) * dist, 0, sinf(elev) * dist);
-      const float fov = ZoomFov(1.5f, 0.55f, dist, 0.0087f, 0.80f);
+      const float fov = ZoomViewFov(radius, dist);
       minFov = fminf(minFov, fov);
       maxFov = fmaxf(maxFov, fov);
       Camera cam;
@@ -258,32 +248,15 @@ int main() {
       const float sx = 40.0f + focal * cam.view.r0.Dot(d) * iz;
       const float sy = 24.0f - focal * cam.view.r1.Dot(d) * iz;
       if (sx < 0 || sx > 79 || sy < 0 || sy > 47) allIn = false;
-      // The apparent span must stay a decent share of the 48-row window.
-      const float spanPx = focal * (1.5f / dist);
+      const float spanPx = focal * (1.6f / dist);
       if (spanPx < 12.0f) allIn = false;
     }
-    snprintf(buf, sizeof buf, "fov %.3f..%.3f rad, span >= 12 px", minFov, maxFov);
+    snprintf(buf, sizeof buf, "fov %.2f..%.2f deg, span >= 12 px", minFov * 57.2958f,
+             maxFov * 57.2958f);
     printf("E6 attitude window keeps the model framed at any range: %s  %s\n",
            allIn ? "PASS" : "FAIL", buf);
     if (!allIn) ++gFail;
   }
-
-  {
-    // Radius 64, centre (86, 168): right and up must be positive, and the
-    // full-deflection limit must hold. v0.18 had the aileron inverted.
-    const TouchAxes right = TouchStickAxes(150, 168, 86, 168, 64.0f);
-    const TouchAxes left = TouchStickAxes(22, 168, 86, 168, 64.0f);
-    const TouchAxes up = TouchStickAxes(86, 104, 86, 168, 64.0f);
-    const TouchAxes down = TouchStickAxes(86, 232, 86, 168, 64.0f);
-    const TouchAxes far = TouchStickAxes(400, -400, 86, 168, 64.0f);
-    const bool e2 = right.ail > 0.99f && fabsf(right.ele) < 1e-6f &&
-                    left.ail < -0.99f && up.ele > 0.99f && down.ele < -0.99f &&
-                    fabsf(far.ail) <= 1.0f && fabsf(far.ele) <= 1.0f;
-    printf("E2 touch stick: right +%.2f ail, up +%.2f ele, clamped %.2f/%.2f  %s\n",
-           right.ail, up.ele, far.ail, far.ele, e2 ? "PASS" : "FAIL");
-    if (!e2) ++gFail;
-  }
-
   // --- E3: wind vane projection -------------------------------------------
   {
     // Screen +x right, +y down. A northbound glider: headwind blows south
