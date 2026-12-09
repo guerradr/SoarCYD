@@ -13,7 +13,7 @@ const char* const kTurbulenceNames[3] = {"Off", "Low", "High"};
 const char* const kExpoNames[3] = {"0 %", "35 %", "60 %"};
 const char* const kViewNames[2] = {"Chase", "Pilot"};
 const char* const kPipNames[2] = {"On", "Off"};
-const char* const kTxElevNames[2] = {"Normal", "Inverted"};
+
 
 namespace {
 const int kRowCount = 10;
@@ -102,13 +102,12 @@ int Menu::Touch(int x, int y, Settings* s, bool* consumed) {
       action = kMenuExpo;
       break;
     case 7:
-      s->txElev = (s->txElev + 1) % 2;
-      action = kMenuTxElev;
+      action = kMenuRadio;  // the page itself, not a setting
       break;
     case 8:
       *s = Settings();
       action = kMenuReset | kMenuPlane | kMenuScenery | kMenuWind | kMenuTurbulence |
-               kMenuExpo | kMenuView | kMenuPip | kMenuTxElev;
+               kMenuExpo | kMenuView | kMenuPip;
       break;
     case 9:
       open_ = false;
@@ -166,8 +165,7 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
   ValueText(buf, sizeof buf, '<', kExpoNames[s.expo]);
   RightText(r, kRowY + 6 * kRowStep + 3, buf, kValueCol);
 
-  ValueText(buf, sizeof buf, '<', kTxElevNames[ClampToRange(s.txElev, 0, 1)]);
-  RightText(r, kRowY + 7 * kRowStep + 3, buf, kValueCol);
+  RightText(r, kRowY + 7 * kRowStep + 3, "setup >", kHintCol);
 
   RightText(r, kRowY + 8 * kRowStep + 3, "defaults", kHintCol);
   RightText(r, kRowY + 9 * kRowStep + 3, "flying", kHintCol);

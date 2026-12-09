@@ -14,10 +14,6 @@ struct Settings {
   int expo = 1;        // index into kExpoLevels
   int view = 0;        // 0 = chase, 1 = ground pilot eye
   int pip = 0;         // attitude window (0 = on), independent of the camera
-  // 0 = the transmitter sends "up" as a rising channel, 1 = it is reversed.
-  // Default 1 because this radio's elevator channel reads the other way round,
-  // which is what made the elevator feel inverted after v0.23.
-  int txElev = 1;
 };
 
 extern const float kWindSpeeds[5];
@@ -27,7 +23,7 @@ extern const char* const kTurbulenceNames[3];
 extern const char* const kExpoNames[3];
 extern const char* const kViewNames[2];
 extern const char* const kPipNames[2];
-extern const char* const kTxElevNames[2];
+
 
 // Row geometry, shared with the PC tests so a layout change cannot silently
 // break the tap mapping.
@@ -46,7 +42,7 @@ enum MenuAction {
   kMenuReset = 1 << 5,
   kMenuView = 1 << 6,
   kMenuPip = 1 << 7,
-  kMenuTxElev = 1 << 8,
+  kMenuRadio = 1 << 8,  // open the radio setup page
 };
 
 class Menu {

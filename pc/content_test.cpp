@@ -154,11 +154,11 @@ int main() {
   menu.Touch(150, Row(5), &s, &consumed);  // TURBULENCE
   menu.Touch(150, Row(6), &s, &consumed);  // EXPO
   const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
-  action = menu.Touch(150, Row(7), &s, &consumed);  // TX ELEV
-  const bool txCycled = (action & kMenuTxElev) != 0 && s.txElev == 0;
+  action = menu.Touch(150, Row(7), &s, &consumed);  // RADIO opens a page
+  const bool radioRow = (action & kMenuRadio) != 0;
   action = menu.Touch(150, Row(8), &s, &consumed);  // RESET
   const bool reset = s.plane == 0 && s.view == 0 && s.pip == 0 && s.scenery == 0 && s.wind == 2 &&
-                     s.turbulence == 1 && s.expo == 1 && s.txElev == 1 && (action & kMenuReset);
+                     s.turbulence == 1 && s.expo == 1 && (action & kMenuReset);
   menu.Touch(150, Row(9), &s, &consumed);  // RESUME
   const bool closed = !menu.IsOpen();
   // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0.
@@ -174,11 +174,11 @@ int main() {
   menu.Touch(150, Row(2), &s, &consumed);
   const bool wrapped = s.plane == 0 && s.view == 0 && s.pip == 0;
   snprintf(buf, sizeof buf,
-           "open %d, plane %d, view %d, pip %d, all %d, tx %d, reset %d, close %d, wrap %d",
-           opened, planeCycled, viewCycled, pipCycled, allCycled, txCycled, reset, closed,
+           "open %d, plane %d, view %d, pip %d, all %d, radio %d, reset %d, close %d, wrap %d",
+           opened, planeCycled, viewCycled, pipCycled, allCycled, radioRow, reset, closed,
            wrapped);
   Check("C5 menu opens, cycles, resets, closes, wraps",
-        opened && planeCycled && viewCycled && pipCycled && allCycled && txCycled && reset &&
+        opened && planeCycled && viewCycled && pipCycled && allCycled && radioRow && reset &&
             closed && wrapped,
         buf);
 

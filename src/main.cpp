@@ -10,6 +10,7 @@
 
 #include "config.h"
 #include "cameras.h"
+#include "radio.h"
 #include "score.h"
 #include "thermals.h"
 #include "chase_cam.h"
@@ -24,6 +25,7 @@
 #include "sim/flight.h"
 #include "terrain.h"
 #include "ui/menu.h"
+#include "ui/radio_page.h"
 #include "wind_vane.h"
 
 static TFT_eSPI tft;
@@ -71,6 +73,9 @@ static const uint16_t kPipKey = RGB565(255, 0, 255);  // transparency key
 static uint16_t pipBuf[PIP_W * PIP_H];
 static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 
+static RadioSettings radio;
+static RadioPage radioPage;
+static int radioMapped[4] = {0, 0, 0, 0};  // live channel values for the page
 static ThermalField thermals;
 static FlightScore score;
 
@@ -142,7 +147,6 @@ static void load_settings() {
   settings.expo = prefs.getUChar("expo", settings.expo);
   settings.view = prefs.getUChar("view", settings.view);
   settings.pip = prefs.getUChar("pip", settings.pip);
-  settings.txElev = prefs.getUChar("txelev", settings.txElev);
   score.best = (float)prefs.getUShort("best", 0);
   // Guard against a stale or hand-edited NVS blob.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
@@ -152,7 +156,6 @@ static void load_settings() {
   settings.expo = ClampToRange(settings.expo, 0, 2);
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
-  settings.txElev = ClampToRange(settings.txElev, 0, 1);
 }
 
 //------------------------------------------------------------------------------
@@ -164,8 +167,43 @@ static void save_settings() {
   prefs.putUChar("expo", (uint8_t)settings.expo);
   prefs.putUChar("view", (uint8_t)settings.view);
   prefs.putUChar("pip", (uint8_t)settings.pip);
-  prefs.putUChar("txelev", (uint8_t)settings.txElev);
   prefs.putUShort("best", (uint16_t)(score.best + 0.5f));
+}
+
+// Elevator inverted and aileron inverted by default: that is what this
+// transmitter needed before the radio page existed, so the defaults leave the
+// owner's flying unchanged until they edit it.
+RadioSettings radioDefaults() {
+  RadioSettings r;
+  r.inv[0] = 1;
+  r.inv[1] = 1;
+  return r;
+}
+
+static void load_radio() {
+  radio = radioDefaults();
+  prefs.begin("picasim", false);
+  for (int i = 0; i != 4; ++i) {
+    char k[8];
+    snprintf(k, sizeof k, "m%d", i);
+    radio.ch[i] = (uint8_t)(prefs.getUChar(k, radio.ch[i]) & 3);
+    snprintf(k, sizeof k, "i%d", i);
+    radio.inv[i] = (uint8_t)(prefs.getUChar(k, radio.inv[i]) & 1);
+    snprintf(k, sizeof k, "t%d", i);
+    radio.trim[i] = (int16_t)ClampToRange((int)prefs.getShort(k, radio.trim[i]), -1024, 1024);
+  }
+}
+
+static void save_radio() {
+  for (int i = 0; i != 4; ++i) {
+    char k[8];
+    snprintf(k, sizeof k, "m%d", i);
+    prefs.putUChar(k, radio.ch[i]);
+    snprintf(k, sizeof k, "i%d", i);
+    prefs.putUChar(k, radio.inv[i]);
+    snprintf(k, sizeof k, "t%d", i);
+    prefs.putShort(k, radio.trim[i]);
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -191,7 +229,18 @@ static void apply_settings(int action) {
   settings.expo = ClampToRange(settings.expo, 0, 2);
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
-  settings.txElev = ClampToRange(settings.txElev, 0, 1);
+  if (action & kMenuReset) {
+    // A factory reset also restores the radio defaults this transmitter needs.
+    radio = radioDefaults();
+    save_radio();
+  }
+  if (action & kMenuRadio) {
+    // The radio page owns the screen while it is up; close the drawer behind it.
+    menu.Close();
+    radioPage.Open();
+    Serial.println("[radio] page open");
+    return;
+  }
   if (action & (kMenuScenery | kMenuReset)) terrain.SetStyle(settings.scenery);
   if (action & (kMenuScenery | kMenuWind | kMenuTurbulence | kMenuReset)) init_world();
   if (action & (kMenuPlane | kMenuReset)) {
@@ -204,10 +253,9 @@ static void apply_settings(int action) {
     chase.Reset(camera);
   }
   save_settings();
-  Serial.printf("[menu] plane %s, view %s, attitude %s, tx elev %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
+  Serial.printf("[menu] plane %s, view %s, attitude %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
                 PlaneInfo(settings.plane).name, kViewNames[settings.view],
-                kPipNames[settings.pip], kTxElevNames[settings.txElev],
-                Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
+                kPipNames[settings.pip], Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
                 kTurbulenceLevels[settings.turbulence], kExpoLevels[settings.expo]);
 }
 
@@ -227,6 +275,12 @@ static uint32_t lastTouchMs = 0;  // when the finger (or serial tap) last acted
 static void touch_point(int sx, int sy, bool fresh, bool crashed) {
   lastTouchMs = millis();
   if (fresh) {
+    if (radioPage.IsOpen()) {
+      bool changed = false;
+      radioPage.Touch(sx, sy, &radio, radioMapped, &changed);
+      if (changed) save_radio();
+      return;
+    }
     bool consumed = false;
     const int action = menu.Touch(sx, sy, &settings, &consumed);
     apply_settings(action);
@@ -275,12 +329,17 @@ static void read_input(bool crashed) {
   }
   if (rcValid) {
     const float expo = kExpoLevels[settings.expo];
-    channels[0] = -SbusMap(raw[0]) / 1024.0f;  // aileron
-    // The model wants a negative channel for "nose up" (see StickElevator), and
-    // the TX ELEV setting flips a radio whose elevator channel is reversed.
-    channels[1] = StickElevatorTx(SbusMap(raw[1]) / 1024.0f, settings.txElev == 1);
-    channels[3] = SbusMap(raw[2]) / 1024.0f;   // throttle
-    channels[2] = SbusMap(raw[3]) / 1024.0f;   // rudder
+    // The radio page decides which channel feeds which axis, whether an axis is
+    // inverted, and the centre trim. Defaults reproduce what worked on this
+    // transmitter before the page existed (aileron and elevator inverted in the
+    // radio), so nothing changes until the pilot edits it.
+    int mapped[4];
+    for (int i = 0; i != 4; ++i) mapped[i] = SbusMap(raw[i]);
+    for (int i = 0; i != 4; ++i) radioMapped[i] = mapped[i];
+    channels[0] = RadioAxis(radio, 0, mapped) / 1024.0f;                     // aileron
+    channels[1] = StickElevator(RadioAxis(radio, 1, mapped) / 1024.0f);      // elevator
+    channels[2] = RadioAxis(radio, 2, mapped) / 1024.0f;                     // rudder
+    channels[3] = RadioAxis(radio, 3, mapped) / 1024.0f;                     // throttle
     // Expo: finer near centre, full throw at the ends.
     for (int i = 0; i != 4; ++i) channels[i] = StickExpo(channels[i], expo);
   }
@@ -548,6 +607,7 @@ void setup() {
 
   display = CreateTftBandDisplay(tft);
   load_settings();
+  load_radio();
   terrain.SetStyle(settings.scenery);
   init_world();
 
@@ -596,7 +656,8 @@ void loop() {
       const int sy = Serial.parseInt();
       if (sx >= 0 && sx < SCR_W && sy >= 0 && sy < SCR_H) {
         touch_point(sx, sy, true, glider.Crashed());
-        if (!menu.IsOpen()) {
+        // Only start a synthetic drag when the tap was not eaten by a panel.
+        if (!menu.IsOpen() && !radioPage.IsOpen() && !glider.Crashed()) {
           heldStick = true;
           heldAxes = touchStick;
         }
@@ -604,9 +665,16 @@ void loop() {
                       touchStick.ele, (int)heldStick);
       }
     }
+    if (c == 'A') {  // axes / radio page, like StickTime's serial 'a'
+      menu.Close();
+      radioPage.Open();
+      lastTouchMs = millis();
+    }
     if (c == 'E') {
-      settings.txElev = (settings.txElev + 1) % 2;
-      apply_settings(kMenuTxElev);
+      radio.inv[1] ^= 1;  // quick flip of the elevator direction
+      save_radio();
+      apply_settings(kMenuNone);
+      Serial.printf("[radio] ELE %s\n", radio.inv[1] ? "inverted" : "normal");
     }
     if (c == 'X') {
       heldStick = false;
@@ -643,11 +711,12 @@ void loop() {
   // The menu pauses the flight: nothing crashes while a setting is being
   // changed, which matters on a small resistive panel. It closes itself when
   // the finger stops, so the game can never look frozen.
-  if (menu.IsOpen() && millis() - lastTouchMs > kMenuIdleMs) {
+  if ((menu.IsOpen() || radioPage.IsOpen()) && millis() - lastTouchMs > kMenuIdleMs) {
     menu.Close();
+    radioPage.Close();
     Serial.println("[menu] closed after idle");
   }
-  if (!menu.IsOpen()) {
+  if (!menu.IsOpen() && !radioPage.IsOpen()) {
     accum += dt;
     int steps = 0;
     while (accum >= PHYS_DT && steps < 10) {
@@ -698,6 +767,7 @@ void loop() {
   queue_wind_vane(renderer, world.wind, camera);
   blit_pip(renderer);
   menu.Draw(renderer, settings, score.best);
+  radioPage.Draw(renderer, radio, radioMapped, rcValid);
 
   bool showCrash = glider.Crashed() && !menu.IsOpen();
   if (showCrash) {
