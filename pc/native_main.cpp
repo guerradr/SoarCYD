@@ -6,6 +6,7 @@
 
 #include "../src/config.h"
 #include "../src/data/glider_data.h"
+using glider_data_ns::kWeasel;
 #include "../src/math3d.h"
 #include "../src/render/glider_view.h"
 #include "../src/render/renderer.h"

@@ -2,7 +2,7 @@
 
 #include <math.h>
 
-#include "../data/weasel_model.h"
+#include "../content.h"
 #include "../terrain.h"
 
 namespace {
@@ -69,24 +69,25 @@ Extents Airframe(const Glider& g) {
 // model (tools/bake_model.py -> src/data/weasel_model.h). Every triangle is
 // shaded by its own normal, so the top is bright and the underside dark - the
 // strongest read on a 2.4 inch panel - and the wing tips are red and green.
-void DrawGlider(Renderer& r, const Glider& g, uint16_t wingColour, uint16_t fuselageColour) {
+void DrawGlider(Renderer& r, const Glider& g, const MeshView& mesh, uint16_t wingColour,
+                uint16_t fuselageColour) {
   const Transform& body = g.Body().TM();
   const uint16_t tipLeft = RGB565(255, 60, 60);   // +Y is left in PicaSim
   const uint16_t tipRight = RGB565(60, 255, 60);
   const uint16_t accent = fuselageColour;
 
-  for (int i = 0; i != kModelTriCount; ++i) {
-    const uint16_t* t = kModelTris[i];
+  for (int i = 0; i != mesh.triCount; ++i) {
+    const uint16_t* t = mesh.tris[i];
     Vec3 p[3];
     for (int k = 0; k != 3; ++k) {
-      const int16_t* v = kModelVerts[t[k]];
+      const int16_t* v = mesh.verts[t[k]];
       p[k] = body.TransformPoint(Vec3(v[0] * 0.001f, v[1] * 0.001f, v[2] * 0.001f));
     }
     uint16_t base = (t[3] == 0xFFFF) ? wingColour : accent;
     // Wing tips: red on the left, green on the right, so roll reads at distance.
-    const int16_t* v0 = kModelVerts[t[0]];
-    const int16_t* v1 = kModelVerts[t[1]];
-    const int16_t* v2 = kModelVerts[t[2]];
+    const int16_t* v0 = mesh.verts[t[0]];
+    const int16_t* v1 = mesh.verts[t[1]];
+    const int16_t* v2 = mesh.verts[t[2]];
     const int tipMm = (v0[1] + v1[1] + v2[1]) / 3;
     if (tipMm > 380 || tipMm < -380) base = tipMm > 0 ? tipLeft : tipRight;
 

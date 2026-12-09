@@ -7,8 +7,8 @@
 
 class Terrain;
 
-void DrawGlider(Renderer& r, const Glider& g, uint16_t wingColour,
-                uint16_t fuselageColour);
+void DrawGlider(Renderer& r, const Glider& g, const struct MeshView& mesh,
+                uint16_t wingColour, uint16_t fuselageColour);
 // Bounding radius of the airframe, used by the auto zoom and the attitude window
 // (PicaSim: AeroplaneGraphics::GetRenderBoundingRadius).
 float GliderRadius(const Glider& g);

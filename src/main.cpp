@@ -70,7 +70,7 @@ static const float kEyeHeight = 1.65f;  // PicaSim's observerHeight
 // against a flat background, so its orientation is readable at a glance.
 static const int PIP_W = 80, PIP_H = 48;
 static const uint16_t kPipKey = RGB565(255, 0, 255);  // transparency key
-static uint16_t pipBuf[PIP_W * PIP_H];
+static uint16_t* pipBuf = nullptr;  // allocated at boot: .bss is the scarce resource
 static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 
 static RadioSettings radio;
@@ -398,7 +398,7 @@ static void update_camera(float dt) {
 // no ground and no horizon. Uses the frame's own renderer before the main
 // geometry is collected, so no second copy of its arrays is needed.
 static void render_pip(Renderer& r) {
-  if (settings.pip != 0) return;  // its own switch, independent of the camera
+  if (settings.pip != 0 || !pipBuf) return;  // its own switch, independent of the camera
   Camera pc;
   pc.pos = pilotEye;
   const float gliderSpan = 2.0f * GliderRadius(glider) * 0.9f;  // ~wing span
@@ -417,7 +417,7 @@ static void render_pip(Renderer& r) {
   r.SetSky(kPipKey, kPipKey);
   r.ClearGroundBackdrop();
   const PlaneStyle& plane = PlaneInfo(settings.plane);
-  DrawGlider(r, glider, plane.wing, plane.fuselage);
+  DrawGlider(r, glider, PlaneMesh(settings.plane), plane.wing, plane.fuselage);
   r.FlushTo(pipBuf);
 }
 
@@ -605,6 +605,9 @@ void setup() {
   SbusBegin();
   DsmBegin(PPM_RX_PIN);
 
+  pipBuf = (uint16_t*)malloc(sizeof(uint16_t) * PIP_W * PIP_H);
+  Serial.printf("[mem] pip buffer %s (%u bytes), heap %u\n", pipBuf ? "ok" : "FAILED",
+                (unsigned)(sizeof(uint16_t) * PIP_W * PIP_H), ESP.getFreeHeap());
   display = CreateTftBandDisplay(tft);
   load_settings();
   load_radio();
@@ -762,7 +765,7 @@ void loop() {
   terrain.Render(renderer, camera, style.haze, checkerDebug);
   DrawGliderShadow(renderer, glider, terrain);
   const PlaneStyle& plane = PlaneInfo(settings.plane);
-  DrawGlider(renderer, glider, plane.wing, plane.fuselage);
+  DrawGlider(renderer, glider, PlaneMesh(settings.plane), plane.wing, plane.fuselage);
   queue_hud(renderer, fps, vario);
   queue_wind_vane(renderer, world.wind, camera);
   blit_pip(renderer);

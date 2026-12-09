@@ -1,23 +1,41 @@
 #include "content.h"
 
+#include "data/asw_data.h"
+#include "data/asw_model.h"
 #include "data/glider_data.h"
+#include "data/weasel_model.h"
 #include "render/renderer.h"
 
 namespace {
+using glider_data_ns::kWeasel;
+using asw_data_ns::kAsw;
+
 const PlaneStyle kPlanes[] = {
     {"Weasel", 1.00f, 1.00f, 10.0f, RGB565(235, 235, 230), RGB565(150, 150, 155)},
     // The heavy, long-span Ridge porpoises after a soft throw and needs 12 m/s
     // or more on every site (measured sweep, 20 s, 6 m/s wind). 13 leaves margin.
     {"Ridge", 1.60f, 1.90f, 13.0f, RGB565(250, 215, 70), RGB565(85, 85, 95)},
     {"Micro", 0.62f, 0.55f, 9.0f, RGB565(120, 210, 255), RGB565(70, 80, 90)},
+    // Scale sailplane, baked from PicaSim's ASW15: 5 m span, 9.3 kg. Measured
+    // (pc/asw_probe.cpp) it trims at 24-26 m/s and a throw below 13 m/s cannot
+    // fly it, so 16 gives it a real hand launch with margin.
+    {"ASW15", 1.00f, 1.00f, 16.0f, RGB565(245, 245, 250), RGB565(200, 60, 60)},
 };
 const int kPlaneCount = (int)(sizeof(kPlanes) / sizeof(kPlanes[0]));
+const int kAswIndex = 3;
 
 // The Weasel has 14 panels; 16 leaves room without wasting RAM on a full
-// 32-panel table for every variant.
-GPanelDef sPanels[kPlaneCount][16];
+// 32-panel table for every variant. The ASW15 has 29 and uses its own baked
+// definition in flash, so it is not stored here.
+// Only the scaled variants need storage: the ASW15 uses its own baked panels in
+// flash. Indexing by plane is still safe because the ASW is the highest index.
+GPanelDef sPanels[kPlaneCount - 1][14];  // the Weasel has 14; variants keep them
 GliderDef sDefs[kPlaneCount];
 bool sBuilt = false;
+
+// One mesh per plane: the baked Weasel model, reused by the three Weasel
+// variants, and the baked ASW15 model.
+MeshView sMeshes[kPlaneCount];
 
 // Inverse of a symmetric 3x3 given as xx, yy, zz, xy, xz, yz.
 void InvertInertia(const float in[6], float out[6]) {
@@ -40,8 +58,21 @@ void InvertInertia(const float in[6], float out[6]) {
 void Build() {
   if (sBuilt) return;
   sBuilt = true;
+
+  const MeshView weaselMesh{kWeaselModelVerts, kWeaselModelTris, kWeaselModelVertCount,
+                            kWeaselModelTriCount};
+  const MeshView aswMesh{kAswModelVerts, kAswModelTris, kAswModelVertCount, kAswModelTriCount};
+  for (int i = 0; i != kPlaneCount; ++i) sMeshes[i] = i == kAswIndex ? aswMesh : weaselMesh;
+
   for (int i = 0; i != kPlaneCount; ++i) {
     const PlaneStyle& ps = kPlanes[i];
+    if (i == kAswIndex) {
+      // A real baked airframe, not a Weasel variant.
+      sDefs[i] = kAsw;
+      sDefs[i].name = ps.name;
+      sDefs[i].launchSpeed = ps.launchSpeed;
+      continue;
+    }
     sDefs[i] = kWeasel;
     sDefs[i].name = ps.name;
     if (i == 0) continue;  // reference glider: use the baked tables unchanged
@@ -79,4 +110,9 @@ const PlaneStyle& PlaneInfo(int index) {
 const GliderDef& PlaneDef(int index) {
   Build();
   return sDefs[ClampToRange(index, 0, kPlaneCount - 1)];
+}
+
+const MeshView& PlaneMesh(int index) {
+  Build();
+  return sMeshes[ClampToRange(index, 0, kPlaneCount - 1)];
 }

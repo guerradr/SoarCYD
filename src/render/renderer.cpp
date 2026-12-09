@@ -581,8 +581,15 @@ void Renderer::SortNearFirst() {
 void Renderer::Flush() {
   // One band buffer serves both targets: a screen band is SCR_W * BAND_HEIGHT
   // words and an offscreen target may not exceed that (asserted by callers).
-  static uint16_t colourBuf[SCR_W * BAND_HEIGHT];
-  static uint16_t depthBuf[SCR_W * BAND_HEIGHT];
+  // Allocated once from the heap: .bss is the scarce resource on this board and
+  // these are 10 KB each.
+  static uint16_t* colourBuf = nullptr;
+  static uint16_t* depthBuf = nullptr;
+  if (!colourBuf) {
+    colourBuf = (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT);
+    depthBuf = (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT);
+    if (!colourBuf || !depthBuf) return;  // no memory: skip the frame
+  }
   rasterUs_ = pushUs_ = 0;
   passed_ = rejected_ = 0;
 

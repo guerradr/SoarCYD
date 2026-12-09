@@ -104,7 +104,9 @@ class Renderer {
   void Image(int x, int y, int w, int h, const uint16_t* pixels, uint16_t keyColour = 0,
              bool useKey = false);
 
-  static const int MAX_VERTS = 1100;  // per-face colours need 4 verts a face
+  // Per-face colours need four vertices a face; the ASW15 mesh (248 triangles)
+  // plus the terrain needs about 1120, so 1300 leaves headroom.
+  static const int MAX_VERTS = 1300;
   static const int MAX_TRIS = 1400;
   static const int MAX_CLIPPED = 64;
   static const int MAX_OVERLAYS = 48;

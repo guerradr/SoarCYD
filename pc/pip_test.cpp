@@ -9,6 +9,7 @@
 
 #include "../src/cameras.h"
 #include "../src/content.h"
+#include "../src/content.h"
 #include "../src/data/weasel_model.h"
 #include "../src/render/glider_view.h"
 #include "../src/render/renderer.h"
@@ -62,7 +63,7 @@ static Shot Render(double bank, double pitch, float distance, float elevation) {
   r.BeginOffscreen(pc, PW, PH);
   r.SetSky(BG, BG);
   r.ClearGroundBackdrop();
-  DrawGlider(r, g, WING, FUSE);
+  DrawGlider(r, g, PlaneMesh(0), WING, FUSE);
   r.FlushTo(buf);
 
   Shot s;
@@ -170,11 +171,11 @@ int main() {
   // both sides through it - so this checks the mechanism and the tip marks.
   {
     int up = 0, down = 0;
-    for (int i = 0; i != kModelTriCount; ++i) {
-      if (kModelTris[i][4]) ++up; else ++down;
+    for (int i = 0; i != kWeaselModelTriCount; ++i) {
+      if (kWeaselModelTris[i][4]) ++up; else ++down;
     }
     const Shot level = Render(0.0, 0.0, 25.0f, 0.25f);
-    const bool p4 = up > kModelTriCount / 5 && down > kModelTriCount / 5 &&
+    const bool p4 = up > kWeaselModelTriCount / 5 && down > kWeaselModelTriCount / 5 &&
                     level.leftTipPx > 0 && level.rightTipPx > 0;
     snprintf(buf, sizeof buf, "%d up / %d down triangles, tips %d red / %d green px", up, down,
              level.leftTipPx, level.rightTipPx);

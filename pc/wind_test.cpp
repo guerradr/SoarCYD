@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 #include "../src/data/glider_data.h"
+using glider_data_ns::kWeasel;
 #include "../src/sim/flight.h"
 #include "../src/terrain.h"
 
