@@ -121,15 +121,28 @@ Vec3 World::WindAt(const Vec3& pos) const {
   // profile, so it is computed even when there is no terrain (flat ground).
   const float ground = terrain ? terrain->Height(pos.x, pos.y) : 0.0f;
   const float agl = pos.z - ground;
+  // Wind shear over the ridge: the air near the surface is slower than the air
+  // above it. A glider crossing the gradient in a turn meets faster air each
+  // time round, and that difference is the energy a DS lap extracts.
+  if (shearSpan > 0.0f) {
+    const float t = ClampToRange((pos.z - (shearZ - shearSpan)) / shearSpan, 0.0f, 1.0f);
+    const float m = 0.35f + 0.65f * t * t * (3.0f - 2.0f * t);
+    w.x *= m;
+    w.y *= m;
+  }
   // Ridge lift: the air rises where the wind blows into a slope.
   if (terrain != nullptr) {
     const float e = 2.0f;
     const float hx = (terrain->Height(pos.x + e, pos.y) - terrain->Height(pos.x - e, pos.y)) / (2 * e);
     const float hy = (terrain->Height(pos.x, pos.y + e) - terrain->Height(pos.x, pos.y - e)) / (2 * e);
     const float lift = -(w.x * hx + w.y * hy);
+    const float fade = 1.0f / (1.0f + agl / 40.0f);
     if (lift > 0.0f) {
-      const float fade = 1.0f / (1.0f + agl / 40.0f);
       w.z += Minimum(lift * fade, 8.0f);
+    } else if (leeSink) {
+      // Downwind of the crest the flow separates and comes down: a DS site
+      // needs that hole in the air, or the far side is just more lift.
+      w.z += Maximum(lift * fade, -8.0f);
     }
   }
   // Thermals: rising cores with a sink ring around them.

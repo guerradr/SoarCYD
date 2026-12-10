@@ -42,37 +42,47 @@ const float kCoastTrees[][2] = {{110, -120}, {86, -40}, {120, 40}, {96, 110},
 const float kFieldTrees[][2] = {{70, -90}, {110, 30}, {-80, 60}, {40, 140},
                                 {-120, -40}, {150, 120}};
 
-static const TerrainStyle kStyles[4] = {
+static const TerrainStyle kStyles[5] = {
     // name       h    scaleX scaleY step  valley              ridge
     //                                                          tree                peak
-    {"Meadow", 70.0f, 75.0f, 350.0f, 30.0f,
+    {"Meadow", 70.0f, 75.0f, 350.0f, 30.0f, 25.0f,
      RGB565(95, 135, 65), RGB565(32, 72, 36), RGB565(22, 48, 22),
      RGB565(32, 72, 36), 1.01f,
      RGB565(38, 92, 176), RGB565(176, 206, 232), RGB565(125, 140, 125)},
 
-    {"Alpine", 100.0f, 75.0f, 420.0f, 40.0f,
+    {"Alpine", 100.0f, 75.0f, 420.0f, 40.0f, 25.0f,
      RGB565(84, 124, 72), RGB565(46, 70, 52), RGB565(18, 44, 26),
      RGB565(232, 238, 245), 0.70f,
      RGB565(26, 72, 158), RGB565(168, 202, 234), RGB565(132, 148, 150)},
 
-    {"Coast", 48.0f, 82.0f, 260.0f, 26.0f,
+    {"Coast", 48.0f, 82.0f, 260.0f, 26.0f, 25.0f,
      RGB565(122, 148, 86), RGB565(78, 112, 58), RGB565(26, 52, 28),
      RGB565(78, 112, 58), 1.01f,
      RGB565(58, 116, 190), RGB565(196, 220, 238), RGB565(150, 160, 150)},
 
     // A flat field with a panorama backdrop: no ridge, so the only lift is the
     // thermal field. Height 0 makes the analytic hill a plain plane.
-    {"Field", 0.0f, 75.0f, 350.0f, 40.0f,
+    {"Field", 0.0f, 75.0f, 350.0f, 40.0f, 25.0f,
      RGB565(96, 132, 76), RGB565(88, 122, 70), RGB565(30, 56, 30),
      RGB565(88, 122, 70), 1.01f,
-     RGB565(84, 132, 196), RGB565(186, 208, 232), RGB565(160, 176, 168), true},
+     RGB565(84, 132, 196), RGB565(186, 208, 232), RGB565(160, 176, 168), 1, true, false},
+
+    // The dynamic-soaring mountain: a steep, tall ridge with a sharp crest. The
+    // backdrop is PicaSim's own Mountains panorama, baked from its heightfield
+    // (src/data/mountains_panorama.h). The wind is shear-graded and the lee
+    // sinks, so a lap behind the crest can be flown for energy.
+    {"Mountains", 150.0f, 45.0f, 520.0f, 30.0f, 45.0f,
+     RGB565(86, 112, 88), RGB565(120, 118, 112), RGB565(24, 42, 28),
+     RGB565(236, 240, 246), 0.55f,
+     RGB565(32, 76, 160), RGB565(182, 208, 236), RGB565(138, 150, 158), 2, false, true},
 };
 
-static const TreeSet kTreeSets[4] = {
+static const TreeSet kTreeSets[5] = {
     {kMeadowTrees, 6, 9.0f},
     {kAlpineTrees, 6, 12.0f},
     {kCoastTrees, 7, 7.0f},
     {kFieldTrees, 6, 11.0f},
+    {kAlpineTrees, 6, 12.0f},
 };
 
 inline float RidgeHeight(const TerrainStyle& s, float x, float y) {
@@ -296,7 +306,7 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   // triangle facets. The backdrop's ground gradient paints the same surface
   // smoothly and for free, so the mesh is skipped there and only the trees (the
   // height and speed reference) are drawn.
-  const int side = st.photofield ? 0 : kMeshSide;
+  const int side = st.flatGround ? 0 : kMeshSide;
   for (int j = 0; j != side; ++j) {
     for (int i = 0; i != side; ++i) {
       idx[j * kMeshSide + i] = (int16_t)AddHillVertex(

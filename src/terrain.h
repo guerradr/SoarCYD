@@ -17,18 +17,25 @@ struct TerrainStyle {
   float scaleX;    // Gaussian width across the slope
   float scaleY;    // Gaussian length along the ridge
   float meshStep;  // metres between mesh vertices
+  float launchAgl;  // metres above the launch point to release the glider
   uint16_t valley, ridge, tree;
   uint16_t peak;    // colour blended in near the summit
   float peakStart;  // 0..1 of full height where peak starts
   uint16_t skyTop, skyHorizon, haze;
-  // A photofield site: flat ground with a panorama backdrop and thermals instead
-  // of ridge lift. The panorama replaces the sky and the distant skyline.
-  bool photofield;
+  // Backdrop panorama: 0 = none (the analytic skyline), 1 = the procedural
+  // palette panorama of the flat field, 2 = a baked photograph.
+  uint8_t photo;
+  // Flat ground: no ridge to draw, so the mesh is skipped and the backdrop
+  // gradient paints the ground (a mesh would only show fog facets).
+  bool flatGround;
+  // Dynamic soaring: a wind gradient over the ridge and sink in the lee, which
+  // is what makes a lap behind the crest pay for itself.
+  bool dynamicSoaring;
 };
 
 class Terrain {
  public:
-  static const int kStyleCount = 4;
+  static const int kStyleCount = 5;
   static const TerrainStyle& StyleAt(int index);
 
   void SetStyle(int index);

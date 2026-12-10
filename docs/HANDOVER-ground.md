@@ -312,3 +312,12 @@ measured: 16.0 ms raster with the panorama, 16.7 ms without, on the Field site.
 A flat site draws no terrain mesh on purpose - on level ground the mesh only
 showed faceting; the backdrop gradient replaces it. Serial `F` toggles the
 panorama off for future measurements.
+
+## v0.33 note - the photo panorama
+
+`tools/bake_panorama.py` turns PicaSim's Mountains heightfield into a 512x120
+palette panorama (`src/data/mountains_panorama.h`, 61 KB), copied to RAM once
+when site 4 is selected. Measured: no frame-rate cost (A/B from identical
+launches via `tools/photo_ab.ps1`). Two traps: the attitude window clears the
+renderer's panorama (select the backdrop after that pass), and a 16-bit texture
+read per pixel from flash cost 10-29 ms - use palette indices and a RAM copy.

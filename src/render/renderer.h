@@ -83,11 +83,12 @@ class Renderer {
     skylineN_ = n;
   }
   // A photofield replaces the whole backdrop with a panorama image, sampled per
-  // pixel: palette[cell[elevationBand * az + azimuthBand]].
+  // pixel: palette[cell[elevationRow * az + azimuthColumn]]. Indices rather than
+  // RGB565 because a byte per pixel measured 10 ms a frame faster on the panel.
   struct PhotoFieldData {
     const uint8_t* cell;
     const uint16_t* palette;
-    int az, el;
+    int az, el;  // azimuth and elevation bins
     float elTop, elBottom;
   };
   void SetPhotofield(const PhotoFieldData* pf) { photo_ = pf; }

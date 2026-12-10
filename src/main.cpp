@@ -10,6 +10,7 @@
 
 #include "config.h"
 #include "cameras.h"
+#include "data/mountains_panorama.h"
 #include "photofield.h"
 #include "radio.h"
 #include "score.h"
@@ -77,11 +78,45 @@ static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 static const char* const kRadioAxisNames[4] = {"AIL", "ELE", "RUD", "THR"};
 static Photofield photofield;
 static Renderer::PhotoFieldData photoData;
+static uint8_t* mountainCells = nullptr;  // the baked panorama, copied out of flash
+// Debug F: draw the plain backdrop instead of the panorama, to measure its cost.
+// Reset on a site change so it cannot outlive one measurement.
+static bool photoOff = false;
 static RadioSettings radio;
 static RadioPage radioPage;
 static int radioMapped[4] = {0, 0, 0, 0};  // live channel values for the page
 static ThermalField thermals;
 static FlightScore score;
+
+// Points the renderer's backdrop at the right panorama for a site: the flat
+// field's procedural palette table, or a baked photograph (the Mountains
+// panorama, baked from PicaSim's own heightfield).
+static void configure_photo(const TerrainStyle& st) {
+  photoData.cell = nullptr;
+  photoData.palette = nullptr;
+  photoData.az = photoData.el = 0;
+  if (st.photo == 1) {
+    photoData.cell = photofield.cell;
+    photoData.palette = photofield.palette;
+    photoData.az = Photofield::kAz;
+    photoData.el = Photofield::kEl;
+    photoData.elTop = Photofield::kElTop;
+    photoData.elBottom = Photofield::kElBottom;
+  } else if (st.photo == 2) {
+    // The panorama lives in flash, where a per-pixel read is slow. It is small
+    // enough to hold in RAM (61 KB), so it is copied once when the site is
+    // selected and sampled from there.
+    const size_t bytes = (size_t)pica_mountains::kPanW * pica_mountains::kPanH;
+    if (!mountainCells) mountainCells = (uint8_t*)malloc(bytes);
+    if (mountainCells) memcpy(mountainCells, &pica_mountains::kCells[0][0], bytes);
+    photoData.cell = mountainCells;
+    photoData.palette = pica_mountains::kPalette;
+    photoData.az = pica_mountains::kPanW;
+    photoData.el = pica_mountains::kPanH;
+    photoData.elTop = pica_mountains::kElTop;
+    photoData.elBottom = pica_mountains::kElBottom;
+  }
+}
 
 // Physics at 100 Hz: the glider model is stable there (quality_test Q1b flies
 // every plane on every site for 20 s at this rate) and it halves the cost of
@@ -95,7 +130,7 @@ static const float kChaseFov = 0.9f;  // ~51 degrees vertical, the tuned chase l
 static void launch() {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
-  const Vec3 p(site.x, site.y, site.z + 25.0f);
+  const Vec3 p(site.x, site.y, site.z + terrain.Style().launchAgl);
   // Fly along the slope contour: the wind blows uphill, so this keeps the
   // glider in the lift band with the slope beside it.
   const Vec3 contour(-uphill.y, uphill.x, 0);
@@ -128,6 +163,11 @@ static void init_world() {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
   world.wind = uphill * kWindSpeeds[settings.wind];
+  // Dynamic soaring needs a shear layer and a lee: both are site properties.
+  const TerrainStyle& siteStyle = Terrain::StyleAt(settings.scenery);
+  world.shearZ = siteStyle.dynamicSoaring ? siteStyle.height : 0.0f;
+  world.shearSpan = siteStyle.dynamicSoaring ? 40.0f : 0.0f;
+  world.leeSink = siteStyle.dynamicSoaring;
   // Thermals are a property of the site; they drift with the wind in the loop.
   thermals.Build(settings.scenery);
   world.thermals = &thermals;
@@ -245,7 +285,11 @@ static void apply_settings(int action) {
     Serial.println("[radio] page open");
     return;
   }
-  if (action & (kMenuScenery | kMenuReset)) terrain.SetStyle(settings.scenery);
+  if (action & (kMenuScenery | kMenuReset)) {
+    terrain.SetStyle(settings.scenery);
+    configure_photo(Terrain::StyleAt(settings.scenery));
+    photoOff = false;
+  }
   if (action & (kMenuScenery | kMenuWind | kMenuTurbulence | kMenuReset)) init_world();
   if (action & (kMenuPlane | kMenuReset)) {
     start_flight();
@@ -679,6 +723,7 @@ void loop() {
     if (c == 'W') wireDebug = !wireDebug;
     if (c == 'G') checkerDebug = !checkerDebug;
     if (c == 'F') photoOff = !photoOff;  // debug: backdrop without the panorama
+    if (c == 'F') photoOff = !photoOff;  // debug: backdrop without the panorama
     if (c == 'M') {
       menu.Toggle();
       lastTouchMs = millis();
@@ -725,7 +770,7 @@ void loop() {
       settings.plane = (settings.plane + 1) % PlaneCount();
       apply_settings(kMenuPlane);
     }
-    if (c >= '1' && c <= '4') {
+    if (c >= '1' && c <= '5') {
       settings.scenery = c - '1';
       apply_settings(kMenuScenery);
     }
@@ -798,16 +843,7 @@ void loop() {
   pipUs += micros() - tPip0;
   renderer.Begin(camera, display);
   renderer.SetSky(style.skyTop, style.skyHorizon);
-  renderer.SetGroundBackdrop(style.photofield ? style.valley : style.haze);
-  // A flat photofield site uses the panorama for the whole backdrop; the ridge
-  // sites use the distant skyline, which keeps their own slope in view.
-  if (style.photofield && !photoOff) {
-    renderer.SetSkyline(nullptr, 0);
-    renderer.SetPhotofield(&photoData);
-  } else {
-    renderer.SetPhotofield(nullptr);
-    renderer.SetSkyline(terrain.Skyline(), Terrain::kSkylineN);
-  }
+  renderer.SetGroundBackdrop(style.photo ? style.valley : style.haze);
   renderer.SetWireframe(wireDebug);
   terrain.Render(renderer, camera, style.haze, checkerDebug);
   DrawGliderShadow(renderer, glider, terrain);
@@ -838,6 +874,20 @@ void loop() {
       renderer.Text((SCR_W - (int)strlen(msg) * 6) / 2, SCR_H / 2 - 5, msg,
                     record ? TFT_GREEN : TFT_RED, 1);
     }
+  }
+  // The backdrop is selected here, after the attitude window: that pass runs on
+  // this same renderer and clears its panorama for the flat offscreen target.
+  if (style.photo && !photoOff) {
+    renderer.SetSkyline(nullptr, 0);
+    renderer.SetPhotofield(&photoData);
+  } else if (style.photo) {
+    // Debug F: the same backdrop with no image, so the difference is exactly the
+    // panorama fill (the analytic skyline is not a like-for-like baseline).
+    renderer.SetPhotofield(nullptr);
+    renderer.SetSkyline(nullptr, 0);
+  } else {
+    renderer.SetPhotofield(nullptr);
+    renderer.SetSkyline(terrain.Skyline(), Terrain::kSkylineN);
   }
   const uint32_t tFlush = micros();
   renderer.Flush();

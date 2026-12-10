@@ -636,3 +636,52 @@ Verification
 - Device: 16-19 fps on the Field (raster 15-17 ms, flush 35-38 ms), 80 MHz SPI
   and the v0.18 push path unchanged. Screenshots `pc/fieldG.png` (panorama) and
   `pc/meadow_v32.png` (ridge site with the new skyline).
+
+## v0.33 - the Mountains photo field (PicaSim's dynamic-soaring scenery)
+
+The panorama is baked, not photographed: PicaSim ships a 513x513 heightfield
+(SystemData/Panoramas/Mountains: 5 m spacing, -25..141.75 m) and its own camera
+position (920, 2100, 122.73). `tools/bake_panorama.py` raycasts that heightfield
+from that camera into a 512 x 120 panorama (0.7 deg per column, 0.36 deg per
+row), shades it (height ramp, surface normal lit, distance haze) and writes it as
+a 256-colour index table in `src/data/mountains_panorama.h`.
+
+Site "Mountains" (index 4): 150 m ridge, 45 deg launch release, PicaSim's
+panorama as the backdrop, no thermals, a shear layer at the crest (35 % of wind
+speed 40 m below it, 100 % at it) and sink in the lee.
+
+What the photo costs, measured on the panel
+- Colour depth matters more than resolution. Sampled as RGB565 straight from
+  flash, raster was 25.7 ms; the same coverage from a palette index table was
+  15.4 ms. The panorama is 61 KB, so it is also copied out of flash into RAM when
+  the site is selected (a per-pixel flash read measured 29 ms a frame).
+- With the RAM copy, an A/B from an identical launch (same camera, same slope,
+  `tools/photo_ab.ps1`): 13.5-14.8 ms with the panorama, 13.0-19.5 ms without.
+  The panorama fill itself, timed directly, is 0.1-4.2 ms depending on how much
+  of the screen it covers. It does not move the frame rate.
+- Earlier numbers that showed a 10 ms difference were flight-state artefacts: the
+  raster depends on how much mountain is on screen, and the two phases were at
+  different points of the flight.
+
+Bugs found
+- The attitude window renders first on the *same* renderer and clears the
+  panorama for its flat offscreen target, so the main frame lost its backdrop.
+  The backdrop is now selected after that pass, just before Flush.
+- The `F` debug toggle outlived its measurement: opening the port with DTR low
+  does not reset the board, so a toggle left on looked like a renderer bug for
+  several builds. It now resets on every site change.
+- The ASW15 needed 45 m of release height on a 60 deg face, not 25 m (it hit the
+  slope at 3.9 s). Launch height is now per site (`TerrainStyle::launchAgl`).
+
+Verification
+- C10: the DS air is what it claims - wind 3.6 m/s 40 m below the crest vs 8.0
+  at it, lee -1.8 m/s, windward slope +1.8 m/s.
+- C1: every plane flies every site (ASW15 survives 20 s on the Mountains).
+- Q1/Q1b skip the DS site, like the flat one: it is flown, not trimmed, and a
+  model left alone spirals into the hillside.
+- Device: Mountains 11-16 fps (raster 14-33 ms as the slope fills the screen),
+  Field unchanged at 17-19 fps, ridge sites unchanged.
+
+Honest limit: the shear is real and measurable (the ASW15 reached 46 m/s on a
+fixed dive-climb input with shear vs 31 m/s without), but the site is not tuned
+as a DS trainer and no lap circuit is demonstrated.

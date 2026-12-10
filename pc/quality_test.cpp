@@ -34,9 +34,12 @@ struct Result {
 static Result Fly(int plane, int site, float aileron, float elevator, bool withTerrain,
                   ThermalField* thermals, float seconds, bool pitchHold = false,
                   bool wingLevel = false, float physDt = 1.0f / 200.0f,
-                  float startAgl = 25.0f) {
+                  float startAgl = 0.0f) {
   Terrain terrain;
   terrain.SetStyle(site);
+  // The Mountains site releases higher: a 9 kg sailplane needs more room over a
+  // 60 degree face before it has flying speed.
+  if (startAgl <= 0.0f) startAgl = terrain.Style().launchAgl;
   World world;
   world.terrain = withTerrain ? &terrain : nullptr;
   world.thermals = thermals;
@@ -136,8 +139,10 @@ int main() {
     for (int p = 0; p != PlaneCount(); ++p) {
       for (int s = 0; s != Terrain::kStyleCount; ++s) {
         // A flat photofield site has no ridge: hands-off it simply lands, which
-        // is correct. content_test C8 covers its thermals.
-        if (Terrain::StyleAt(s).photofield) continue;
+        // is correct (content_test C8 covers its thermals). A dynamic-soaring
+        // site is flown, not trimmed: the shear and the lee are there to be
+        // worked, and a model left alone spirals into the hillside.
+        if (Terrain::StyleAt(s).flatGround || Terrain::StyleAt(s).dynamicSoaring) continue;
         const Result g = Fly(p, s, 0.0f, 0.0f, true, nullptr, 20.0f);
         if (g.crashed || g.speed < 6.0f || g.speed > 40.0f || g.bankMean > 1.05f) ok = false;
         minSpeed = fminf(minSpeed, g.speed);
@@ -160,7 +165,7 @@ int main() {
     float minSpeed = 1e9f, maxSpeed = 0.0f;
     for (int p = 0; p != PlaneCount(); ++p) {
       for (int s = 0; s != Terrain::kStyleCount; ++s) {
-        if (Terrain::StyleAt(s).photofield) continue;
+        if (Terrain::StyleAt(s).flatGround || Terrain::StyleAt(s).dynamicSoaring) continue;
         const Result g = Fly(p, s, 0.0f, 0.0f, true, nullptr, 20.0f, false, false, 1.0f / 100.0f);
         if (g.crashed || g.speed < 6.0f || g.speed > 30.0f) {
           ok = false;
@@ -222,7 +227,7 @@ int main() {
       Vec3 sitePos, uphill;
       terrain.LaunchSite(&sitePos, &uphill);
       world.wind = uphill * 6.0f;
-      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + 25.0f);
+      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + terrain.Style().launchAgl);
       const Vec3 contour(-uphill.y, uphill.x, 0);
       const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
       Glider g;
@@ -275,7 +280,7 @@ int main() {
       Vec3 sitePos, uphill;
       terrain.LaunchSite(&sitePos, &uphill);
       world.wind = uphill * 6.0f;
-      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + 25.0f);
+      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + terrain.Style().launchAgl);
       const Vec3 contour(-uphill.y, uphill.x, 0);
       const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
       Glider g;

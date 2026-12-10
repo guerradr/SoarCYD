@@ -17,6 +17,14 @@ struct AerofoilControl {
 struct World {
   Vec3 wind = Vec3(0, 0, 0);  // base horizontal wind (m/s)
   float turbulence = 0.0f;
+  // Wind shear: a layer around the ridge top. The horizontal wind is 35 % of
+  // full speed at shearZ - shearSpan and full at shearZ. Crossing that gradient
+  // is what a dynamic-soaring lap lives on, so the layer sits where the model
+  // actually flies - at the crest - not at the ground. shearSpan 0 disables it.
+  float shearZ = 0.0f;
+  float shearSpan = 0.0f;
+  // Sink in the lee of a ridge, behind the crest: the other half of DS.
+  bool leeSink = false;
   const Terrain* terrain = nullptr;
   // Rising columns of air. Null means dead air away from the slope.
   const ThermalField* thermals = nullptr;

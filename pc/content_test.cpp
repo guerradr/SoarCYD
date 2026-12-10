@@ -41,7 +41,7 @@ static FlightResult Fly(int plane, int scenery) {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
   world.wind = uphill * 6.0f;
-  const Vec3 p(site.x, site.y, site.z + 25.0f);
+  const Vec3 p(site.x, site.y, site.z + terrain.Style().launchAgl);
   const Vec3 contour(-uphill.y, uphill.x, 0);
   const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
 
@@ -86,7 +86,7 @@ int main() {
       // has to be wider than a small slope soarer's. A flat photofield site has
       // no ridge lift at all, so a hands-off glide simply descends and lands -
       // that is correct behaviour there, and the thermals are checked by C8.
-      const bool flatSite = Terrain::StyleAt(s).photofield;
+      const bool flatSite = Terrain::StyleAt(s).flatGround;
       // On a flat site the glide ends by landing, so the speed is zero at that
       // point: what matters is how long it stayed up.
       const bool ok = flatSite ? (r.seconds >= 10.0f)
@@ -183,6 +183,37 @@ int main() {
              ridgeTop, ridgeBottom, Photofield::kEl);
     Check("C9 photofield is a continuous skyline", ok && ridgeBottom - ridgeTop >= 0, buf);
   }
+  // C10: the dynamic-soaring site's air. The wind has to be slower under the
+  // crest than at it (the shear a lap crosses), and the lee has to sink - the
+  // site is only a DS site if both are true.
+  {
+    Terrain t;
+    t.SetStyle(4);
+    World w;
+    w.terrain = &t;
+    w.turbulence = 0.0f;
+    w.shearZ = t.Style().height;
+    w.shearSpan = 40.0f;
+    w.leeSink = true;
+    Vec3 site, uphill;
+    t.LaunchSite(&site, &uphill);
+    w.wind = uphill * 8.0f;
+    const Vec3 below(site.x, site.y, w.shearZ - 30.0f);
+    const Vec3 crest(site.x, site.y, w.shearZ);
+    const float vBelow = sqrtf(w.WindAt(below).x * w.WindAt(below).x +
+                              w.WindAt(below).y * w.WindAt(below).y);
+    const float vCrest = sqrtf(w.WindAt(crest).x * w.WindAt(crest).x +
+                              w.WindAt(crest).y * w.WindAt(crest).y);
+    // The lee is the side the wind flows down; with this ridge that is -x.
+    const Vec3 lee(-1.5f * t.Style().scaleX, 0.0f, t.Height(0, 0) + 15.0f);
+    const float leeAir = w.WindAt(lee).z;
+    const Vec3 windward(1.5f * t.Style().scaleX, 0.0f, t.Height(0, 0) + 15.0f);
+    const float liftAir = w.WindAt(windward).z;
+    snprintf(buf, sizeof buf, "wind %.1f m/s under the crest vs %.1f at it; lee %+.1f, slope %+.1f m/s",
+             vBelow, vCrest, leeAir, liftAir);
+    Check("C10 DS air: shear over the crest and sink in the lee",
+          vCrest > vBelow + 2.0f && leeAir < -0.5f && liftAir > 0.5f, buf);
+  }
   // C2: variants differ where it matters.'
   const GliderDef& base = PlaneDef(0);
   const GliderDef& ridge = PlaneDef(1);
@@ -207,7 +238,7 @@ int main() {
     t.Gradient(site.x, site.y, &gx, &gy);
     const float slope = atan2f(sqrtf(gx * gx + gy * gy), 1.0f) * 57.2958f;
     // A photofield site is meant to be flat: its lift comes from thermals.
-    if (Terrain::StyleAt(s).photofield) {
+    if (Terrain::StyleAt(s).flatGround) {
       if (site.z > 1.0f || slope > 1.0f) steep = false;
       continue;
     }
