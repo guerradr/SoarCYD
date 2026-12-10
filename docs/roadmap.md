@@ -739,3 +739,29 @@ Verification
 - C12: photofield sceneries are pilot-locked, ridge sceneries are not.
 - Device: A/B frames from identical relaunches differ over the whole screen
   with the photograph on vs off; heap 223 KB with no panorama buffer.
+
+## v0.35 - Alpine rim seam, launch heading, ASW15 elevator
+
+- Terrain rim: the outer ring of the hill mesh faded to a fixed haze colour,
+  but the backdrop behind it is a gradient (sky above the horizon, haze to the
+  valley below), so on the steep sites the rim showed as a seam - alpine looked
+  worst. The backdrop colour is now a shared function of elevation
+  (`Renderer::BackdropColourAtRow/AtElevation`) used both by Flush and by the
+  mesh's fog, so the rim lands on exactly the colour behind it.
+- Launch heading: on flat ground (Field, MtnPhoto) the glider is thrown into
+  the wind, 90 degrees from the contour launch the sloping sites keep. Measured
+  on the device: with the wind blowing +x, x goes 53 -> -7 -> -12 after launch.
+- ASW15 elevator: measured at full stick (pc/ele_speed.cpp) - initial pitch
+  rate -41 deg/s at 16 m/s and -95 at 28 m/s, against -280..-320 for the Weasel:
+  low speed only explains part of it (it settles at 18.5 m/s from a 16 m/s
+  throw, below its 24-26 m/s trim). The elevator throw is now a per-plane value
+  (`PlaneStyle::elevatorThrow`, applied inside the glider because the stick is
+  clamped to +-1), 1.8 for the ASW15, others 1.
+- Crash detection, investigated against PicaSim: PicaSim is a Bullet rigid
+  body; after each step it compares the centre-of-mass velocity and angular
+  velocity before and after, and sets a crash flag when the change exceeds
+  per-aeroplane thresholds scaled by model size (AeroplanePhysics.cpp), plus an
+  undercarriage flag from wheel suspension force. It is an impact test, not a
+  proximity test. Our port is geometric (CG and wing tips within 0.2 m of the
+  ground and speed over 3.5 m/s). Adopting the impact idea (crash on sink rate
+  at contact, not on mere proximity) is the next step; it is not in this build.

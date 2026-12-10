@@ -112,6 +112,11 @@ class Renderer {
   uint32_t RasterPassed() const { return passed_; }
   uint32_t RasterRejected() const { return rejected_; }
   uint32_t PushUs() const { return pushUs_; }
+  // The backdrop colour at a screen row, or at an elevation seen from the
+  // camera. The terrain's outer rim fades to exactly this, so the mesh edge
+  // cannot show as a seam against the sky or the distant ranges.
+  uint16_t BackdropColourAtRow(int y) const;
+  uint16_t BackdropColourAtElevation(float elevation) const;
 
   // Overlays drawn on top of the 3D image inside the bands (no flicker).
   void Text(int x, int y, const char* text, uint16_t colour, uint8_t scale = 2);

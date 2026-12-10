@@ -329,3 +329,9 @@ src/data/ds_panorama.h (1024x512 palette-index equirect, 512 KB flash, full
 sphere). It is sampled from flash (3.9 ms a frame) because the ESP32 heap's
 largest block is 110 KB. Photofield sites are pilot-only: the photograph was
 taken from one point. The sun is not drawn over a photographic backdrop.
+
+## v0.35 note - rim seam
+
+The terrain rim now fades to `Renderer::BackdropColourAtElevation(el)` instead
+of a fixed haze, so it always matches the backdrop behind it. If a site's rim
+ever shows again, that function is the single place both colours come from.

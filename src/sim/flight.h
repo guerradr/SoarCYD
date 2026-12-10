@@ -65,6 +65,10 @@ class Glider {
 
   void Init(const GliderDef& def, const Vec3& pos, const Mat3& rot);
   void SetControls(const float channels[10]);
+  // Elevator throw relative to the baked airframe. Applied here, inside the
+  // mixing, because the stick itself is clamped to +-1 before the panels see it
+  // (a scale on the channel would be clipped away).
+  void SetElevatorScale(float scale) { elevatorScale_ = scale; }
   // Yaw damper: cancels sideslip (so a crosswind does not simply turn the
   // model) and damps yaw rate. The baked elevon-only models have no rudder
   // panel, and this is what gives the rudder stick authority. 0 = off.
@@ -88,6 +92,7 @@ class Glider {
   PanelState panels_[32];
   float channels_[10] = {0};
   float yawDamper_ = 0.0f;
+  float elevatorScale_ = 1.0f;
   bool crashed_ = false;
 };
 

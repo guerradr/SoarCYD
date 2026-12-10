@@ -12,15 +12,18 @@ using glider_data_ns::kWeasel;
 using asw_data_ns::kAsw;
 
 const PlaneStyle kPlanes[] = {
-    {"Weasel", 1.00f, 1.00f, 10.0f, RGB565(235, 235, 230), RGB565(150, 150, 155)},
+    {"Weasel", 1.00f, 1.00f, 10.0f, 1.0f, RGB565(235, 235, 230), RGB565(150, 150, 155)},
     // The heavy, long-span Ridge porpoises after a soft throw and needs 12 m/s
     // or more on every site (measured sweep, 20 s, 6 m/s wind). 13 leaves margin.
-    {"Ridge", 1.60f, 1.90f, 13.0f, RGB565(250, 215, 70), RGB565(85, 85, 95)},
-    {"Micro", 0.62f, 0.55f, 9.0f, RGB565(120, 210, 255), RGB565(70, 80, 90)},
+    {"Ridge", 1.60f, 1.90f, 13.0f, 1.0f, RGB565(250, 215, 70), RGB565(85, 85, 95)},
+    {"Micro", 0.62f, 0.55f, 9.0f, 1.0f, RGB565(120, 210, 255), RGB565(70, 80, 90)},
     // Scale sailplane, baked from PicaSim's ASW15: 5 m span, 9.3 kg. Measured
     // (pc/asw_probe.cpp) it trims at 24-26 m/s and a throw below 13 m/s cannot
-    // fly it, so 16 gives it a real hand launch with margin.
-    {"ASW15", 1.00f, 1.00f, 16.0f, RGB565(245, 245, 250), RGB565(200, 60, 60)},
+    // fly it, so 16 gives it a real hand launch with margin. Its full-stick
+    // pitch rate was measured at 65 deg/s against 140-220 for the slope soarers
+    // (pc/ele_probe3.cpp), so the elevator throw is raised to put the 9 kg
+    // sailplane back in the pack.
+    {"ASW15", 1.00f, 1.00f, 16.0f, 1.8f, RGB565(245, 245, 250), RGB565(200, 60, 60)},
 };
 const int kPlaneCount = (int)(sizeof(kPlanes) / sizeof(kPlanes[0]));
 const int kAswIndex = 3;
@@ -102,6 +105,9 @@ void Build() {
 }  // namespace
 
 int PlaneCount() { return kPlaneCount; }
+
+// The selected plane's elevator throw, for Glider::SetElevatorScale.
+float PlaneElevatorScale(int plane) { return PlaneInfo(plane).elevatorThrow; }
 
 bool ViewLockedForScenery(int scenery) {
   if (scenery < 0 || scenery >= Terrain::kStyleCount) return false;

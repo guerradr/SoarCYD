@@ -15,6 +15,9 @@ struct PlaneStyle {
   float spanScale;  // wing span relative to the Weasel (1 for baked airframes)
   float massScale;  // mass relative to the Weasel (1 for baked airframes)
   float launchSpeed;
+  // Elevator throw relative to the baked airframe (PicaSim has per-aeroplane
+  // control throws too). 1 = as baked.
+  float elevatorThrow;
   uint16_t wing, fuselage;
 };
 
@@ -35,5 +38,7 @@ const MeshView& PlaneMesh(int index);
 // True when a scenery may only be flown from the pilot's eye: a photofield is
 // a photograph taken from one point, so the chase camera has nothing to show.
 bool ViewLockedForScenery(int scenery);
+// The selected plane's elevator throw, for Glider::SetElevatorScale.
+float PlaneElevatorScale(int plane);
 
 #endif

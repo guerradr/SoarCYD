@@ -582,6 +582,29 @@ void Renderer::SortNearFirst() {
 }
 
 //==============================================================================
+uint16_t Renderer::BackdropColourAtRow(int y) const {
+  if (h_ < 2) return skyHorizon_;
+  if (y < 0) y = 0;
+  if (y > h_ - 1) y = h_ - 1;
+  const float focal = FocalLength(h_, cam_);
+  const int horizonY = (int)(h_ * 0.5f + focal * (cam_.forward.z / cam_.up.z));
+  // Above the horizon: haze over the distant ranges. Below: the near slope
+  // fading to the valley floor. This is the colour the backdrop paints, and
+  // the terrain rim fades into it.
+  if (hasGround_ && fabsf(cam_.up.z) > 0.1f && y > horizonY) {
+    const float gt = (float)(y - horizonY) / (float)(h_ - 1 - horizonY);
+    return Lerp565(ground_, ScaleColour(ground_, 0.65f), gt);
+  }
+  return Lerp565(skyHorizon_, ground_, 0.45f);
+}
+
+uint16_t Renderer::BackdropColourAtElevation(float elevation) const {
+  const float pitch = asinf(ClampToRange(cam_.forward.z, -1.0f, 1.0f));
+  const float focal = FocalLength(h_, cam_);
+  return BackdropColourAtRow((int)(h_ * 0.5f - focal * tanf(elevation - pitch)));
+}
+
+//==============================================================================
 void Renderer::Flush() {
   // One band buffer serves both targets: a screen band is SCR_W * BAND_HEIGHT
   // words and an offscreen target may not exceed that (asserted by callers).
@@ -611,10 +634,6 @@ void Renderer::Flush() {
   const float focal = FocalLength(h_, cam_);
   const bool groundFill = hasGround_ && fabsf(cam_.up.z) > 0.1f;
   const int horizonY = (int)(h_ * 0.5f + focal * (cam_.forward.z / cam_.up.z));
-
-  // Below the horizon the ground fades from haze at the horizon to a darker
-  // valley floor at the bottom of the screen.
-  const uint16_t groundNear = ScaleColour(ground_, 0.65f);
   const int numBands = h_ / bandH_;
 
   // Distant silhouette rows, one per column, computed once for the frame. Rows
@@ -671,15 +690,8 @@ void Renderer::Flush() {
       const int y = bandY + row;
       const float t = (float)y / (float)(h_ - 1);
       const uint16_t skyC = Lerp565(skyTop_, skyHorizon_, t);
-      // Below the true horizon this is the near slope fading to the valley; the
-      // band between the horizon and the distant silhouette is haze over the far
-      // ranges.
-      uint16_t farC = Lerp565(skyHorizon_, ground_, 0.45f);
-      if (groundFill && y > horizonY) {
-        const float gt = (float)(y - horizonY) / (float)(h_ - 1 - horizonY);
-        farC = Lerp565(ground_, groundNear, gt);
-      }
       uint16_t* dst = colour + row * w_;
+      const uint16_t farC = BackdropColourAtRow(y);
       if (photo_ && photo_->cell) {
         // Photofield: one index fetch and one palette fetch per pixel. The
         // elevation row is fixed for the row, so only the column is looked up.

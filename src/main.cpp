@@ -175,10 +175,13 @@ static void launch() {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
   const Vec3 p(site.x, site.y, site.z + terrain.Style().launchAgl);
-  // Fly along the slope contour: the wind blows uphill, so this keeps the
-  // glider in the lift band with the slope beside it.
-  const Vec3 contour(-uphill.y, uphill.x, 0);
-  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+  // On a sloping site, fly along the slope contour: the wind blows uphill, so
+  // this keeps the glider in the lift band with the slope beside it. On flat
+  // ground there is no lift band, and a pilot throws into the wind - which is
+  // 90 degrees from the contour.
+  const bool flat = terrain.Style().flatGround;
+  const Vec3 heading = flat ? Vec3(-uphill.x, -uphill.y, 0) : Vec3(-uphill.y, uphill.x, 0);
+  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(heading.y, heading.x));
   // Measurement: the baked Weasel trims at 12-13 m/s and stalls from a 6 m/s
   // throw (crashed 2.8 s after launch every time), so the hand launch uses
   // 10 m/s (per-glider, from the content table): it survives without input and
@@ -303,6 +306,9 @@ static void start_flight() {
   // it a 6 m/s crosswind turns the glider instead of pushing it across the
   // slope, and the rudder stick does nothing.
   glider.SetYawDamper(1.0f);
+  // Per-plane elevator throw: the ASW15 is a 9 kg sailplane and needed more
+  // than the baked airframe gives (measured, see the content table).
+  glider.SetElevatorScale(PlaneElevatorScale(settings.plane));
   launch();
 }
 

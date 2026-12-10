@@ -182,8 +182,7 @@ void DrawSun(Renderer& r, const Camera& cam) {
 }
 
 // Colours one mesh vertex from the analytic surface and adds it.
-int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st,
-                  uint16_t fogColour, float x, float y) {
+int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st, float x, float y) {
   const float h = RidgeHeight(st, x, y);
   float gx, gy;
   RidgeGradient(st, x, y, &gx, &gy);
@@ -204,7 +203,13 @@ int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st,
   // Fade the outermost ring into the haze so the mesh boundary is invisible.
   const float edgeT = Maximum(fabsf(x), fabsf(y)) / (0.5f * (kMeshSide - 1) * st.meshStep);
   fog = Maximum(fog, ClampToRange((edgeT - 0.85f) / 0.15f, 0.0f, 1.0f));
-  r.SetVertexColour(vi, Mix565(base, fogColour, fog));
+  // Fade to the backdrop colour at this vertex's own elevation, not to a fixed
+  // haze: the sky/ground gradient varies with height, so a fixed colour left a
+  // visible seam along the mesh rim on the steep sites.
+  const Vec3 rel = Vec3(x, y, h) - cam.pos;
+  const float len = rel.Length();
+  const float el = len > 0.1f ? asinf(ClampToRange(rel.z / len, -1.0f, 1.0f)) : 0.0f;
+  r.SetVertexColour(vi, Mix565(base, r.BackdropColourAtElevation(el), fog));
   return vi;
 }
 }  // namespace
@@ -310,6 +315,9 @@ void Terrain::LaunchSite(Vec3* pos, Vec3* uphill) const {
 void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
                      bool checkerDebug) const {
   const TerrainStyle& st = Style();
+  // The rim fades to the renderer backdrop, so the caller haze colour is no
+  // longer needed here; it stays in the signature for the many call sites.
+  (void)fogColour;
   static int16_t idx[kMeshSide * kMeshSide];
   const float x0 = -0.5f * (kMeshSide - 1) * st.meshStep;
   const float y0 = x0;
@@ -322,7 +330,7 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   for (int j = 0; j != side; ++j) {
     for (int i = 0; i != side; ++i) {
       idx[j * kMeshSide + i] = (int16_t)AddHillVertex(
-          r, cam, st, fogColour, x0 + i * st.meshStep, y0 + j * st.meshStep);
+          r, cam, st, x0 + i * st.meshStep, y0 + j * st.meshStep);
     }
   }
 

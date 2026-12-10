@@ -356,7 +356,7 @@ void Glider::ApplyPanelForces(float dt, const World& world, float airDensity, in
   // --- wing control mixing (Wing::UpdatePrePhysics)
   float control = p.trimControl;
   for (int c = 0; c != AERO_CHANNELS; ++c) {
-    const float ch = channels_[c];
+    const float ch = c == 1 ? channels_[c] * elevatorScale_ : channels_[c];
     float v = p.ctrlPer[c] * ch + p.ctrlAbs[c] * fabsf(ch);
     if (v > 0.0f) {
       v = (p.ctrlExp[c] == 1.0f ? v : powf(v, p.ctrlExp[c])) * (1.0f + p.ctrlDiff[c]);
