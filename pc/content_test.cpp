@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 #include "../src/content.h"
+#include "../src/data/ds_panorama.h"
 #include "../src/data/glider_data.h"
 #include "../src/sim/flight.h"
 #include "../src/terrain.h"
@@ -155,8 +156,9 @@ int main() {
   // column must run sky (dark to pale), then haze, then a ridge, then field -
   // no cell out of range and no band appearing in the wrong order.
   {
+    static uint8_t cells[Photofield::kAz * Photofield::kEl];
     Photofield pf;
-    pf.Build();
+    pf.Build(cells);
     bool ok = pf.cell != nullptr;
     int ridgeTop = Photofield::kEl, ridgeBottom = -1;
     if (ok) {
@@ -214,6 +216,60 @@ int main() {
     Check("C10 DS air: shear over the crest and sink in the lee",
           vCrest > vBelow + 2.0f && leeAir < -0.5f && liftAir > 0.5f, buf);
   }
+  // C11: PicaSim's photographic photofield, resampled into the azimuth table,
+  // is a continuous sphere: sky over every column, terrain across the middle,
+  // ground below, and no seam where the six cube faces meet.
+  {
+    const int W = pica_ds_photo::kPanW;
+    const int H = pica_ds_photo::kPanH;
+    auto diff = [](uint8_t a, uint8_t b) {
+      const uint16_t ca = pica_ds_photo::kPalette[a], cb = pica_ds_photo::kPalette[b];
+      const int ar = (ca >> 11) & 31, ag = (ca >> 5) & 63, ab = ca & 31;
+      const int br = (cb >> 11) & 31, bg = (cb >> 5) & 63, bb = cb & 31;
+      return abs(ar - br) * 2 + abs(ag - bg) + abs(ab - bb) * 2;  // roughly 0..255
+    };
+    int groundBelow = 0, terrainMid = 0;
+    for (int a = 0; a != W; ++a) {
+      const uint8_t top = pica_ds_photo::kCells[0][a];
+      // The bottom of the sphere is the ground under the camera; it differs
+      // from the sky above by at least 30/255 in every column.
+      if (diff(top, pica_ds_photo::kCells[H - 1][a]) > 30) ++groundBelow;
+      if (diff(top, pica_ds_photo::kCells[H / 2][a]) > 40) ++terrainMid;
+    }
+    // Face boundaries are 45 degrees off each face centre; across one, two
+    // columns 1.4 degrees apart must agree except at a few sharp edges.
+    int seamBad = 0, seamRows = 0;
+    for (int f = 0; f != 4; ++f) {
+      const int a = (int)((f * 90.0f + 45.0f) / 360.0f * W);
+      const int al = (a - 2 + W) % W, ar = (a + 2) % W;
+      for (int e = 0; e != H; ++e) {
+        ++seamRows;
+        if (diff(pica_ds_photo::kCells[e][al], pica_ds_photo::kCells[e][ar]) > 120) ++seamBad;
+      }
+    }
+    const float seamFrac = (float)seamBad / (float)seamRows;
+    snprintf(buf, sizeof buf, "%d/%d columns ground below, %d/%d terrain mid, %.1f%% seam rows",
+             groundBelow, W, terrainMid, W, seamFrac * 100.0f);
+    Check("C11 photofield is a continuous sphere", groundBelow > W * 9 / 10 &&
+              terrainMid > W * 3 / 10 && seamFrac < 0.1f, buf);
+  }
+
+  // C12: a photofield is flown from the pilot's eye only. Every locked scenery
+  // must be a photographic one, and the ordinary ridge sites stay free.
+  {
+    int locked = 0;
+    bool allPhoto = true;
+    for (int s = 0; s != Terrain::kStyleCount; ++s) {
+      if (!ViewLockedForScenery(s)) continue;
+      ++locked;
+      if (Terrain::StyleAt(s).photo < 2) allPhoto = false;
+    }
+    snprintf(buf, sizeof buf, "%d locked site(s), %s", locked,
+             allPhoto ? "all photographic" : "a non-photo site is locked");
+    Check("C12 photofield sites are pilot-view only",
+          locked >= 1 && allPhoto && !ViewLockedForScenery(0), buf);
+  }
+
   // C2: variants differ where it matters.'
   const GliderDef& base = PlaneDef(0);
   const GliderDef& ridge = PlaneDef(1);

@@ -29,14 +29,16 @@ struct Photofield {
   uint8_t* cell = nullptr;  // kEl rows of kAz indices, heap allocated
   uint16_t palette[kPalette];
 
-  // Elevation covered by the table, in radians: from well above the horizon down
-  // to a little below it. The detail that matters is all within a few degrees of
-  // the horizon, so the range is skewed towards it: 0.0027 rad per row, which is
-  // under one pixel on the panel.
-  static constexpr float kElTop = 0.30f;
-  static constexpr float kElBottom = -0.04f;
+  // Elevation covered by the table, in radians. The renderer clamps past the
+  // edges, so this has to span everything the screen can show: +-0.6 rad covers
+  // a 70 degree lens aimed 10 degrees off level.
+  static constexpr float kElTop = 0.60f;
+  static constexpr float kElBottom = -0.60f;
 
-  void Build() {
+  // Fills `cells` (kEl rows of kAz palette indices). The caller owns the memory:
+  // one panorama buffer serves every photo site.
+  void Build(uint8_t* cells) {
+    cell = cells;
     // Palette. Sky: six tones from zenith to horizon, so the gradient is smooth
     // without any per-pixel blending. Then three ridge tones, palest and furthest
     // at the back, and seven field greens for the sliver below the horizon.
@@ -60,7 +62,6 @@ struct Photofield {
     palette[13] = RGB565(86, 110, 94);    // near crest
     palette[14] = RGB565(96, 132, 76);    // field
     palette[15] = RGB565(108, 138, 88);   // field further out
-    if (!cell) cell = (uint8_t*)malloc(kAz * kEl);
     if (!cell) return;
 
     // Precompute the three ridge lines per azimuth. The shading needs each

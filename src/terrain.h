@@ -23,7 +23,8 @@ struct TerrainStyle {
   float peakStart;  // 0..1 of full height where peak starts
   uint16_t skyTop, skyHorizon, haze;
   // Backdrop panorama: 0 = none (the analytic skyline), 1 = the procedural
-  // palette panorama of the flat field, 2 = a baked photograph.
+  // palette panorama of the flat field, 2 = PicaSim's Mountains heightfield
+  // strip, 3 = PicaSim's MountainsDynamicSoaring photographic cubemap.
   uint8_t photo;
   // Flat ground: no ridge to draw, so the mesh is skipped and the backdrop
   // gradient paints the ground (a mesh would only show fog facets).
@@ -31,11 +32,14 @@ struct TerrainStyle {
   // Dynamic soaring: a wind gradient over the ridge and sink in the lee, which
   // is what makes a lap behind the crest pay for itself.
   bool dynamicSoaring;
+  // Pilot view only: the scenery is a photograph taken from one point, so the
+  // chase camera would show it from somewhere that never existed.
+  bool pilotOnly;
 };
 
 class Terrain {
  public:
-  static const int kStyleCount = 5;
+  static const int kStyleCount = 6;
   static const TerrainStyle& StyleAt(int index);
 
   void SetStyle(int index);

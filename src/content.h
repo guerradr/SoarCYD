@@ -32,5 +32,8 @@ const PlaneStyle& PlaneInfo(int index);
 // Valid for the lifetime of the program; built on first use.
 const GliderDef& PlaneDef(int index);
 const MeshView& PlaneMesh(int index);
+// True when a scenery may only be flown from the pilot's eye: a photofield is
+// a photograph taken from one point, so the chase camera has nothing to show.
+bool ViewLockedForScenery(int scenery);
 
 #endif

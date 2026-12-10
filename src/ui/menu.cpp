@@ -147,7 +147,13 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
   ValueText(buf, sizeof buf, '<', PlaneInfo(s.plane).name);
   RightText(r, kRowY + 0 * kRowStep + 3, buf, kValueCol);
 
-  ValueText(buf, sizeof buf, '<', kViewNames[ClampToRange(s.view, 0, 1)]);
+  // A photofield can only be flown from the pilot's eye, so the row says so
+  // instead of cycling to a view that will not render.
+  if (ViewLockedForScenery(s.scenery)) {
+    snprintf(buf, sizeof buf, "%s (lock)", kViewNames[1]);
+  } else {
+    ValueText(buf, sizeof buf, '<', kViewNames[ClampToRange(s.view, 0, 1)]);
+  }
   RightText(r, kRowY + 1 * kRowStep + 3, buf, kValueCol);
 
   ValueText(buf, sizeof buf, '<', kPipNames[ClampToRange(s.pip, 0, 1)]);

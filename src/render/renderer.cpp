@@ -683,20 +683,18 @@ void Renderer::Flush() {
       if (photo_ && photo_->cell) {
         // Photofield: one index fetch and one palette fetch per pixel. The
         // elevation row is fixed for the row, so only the column is looked up.
-        // Above or below the image the renderer sky and ground gradient take
-        // over.
+        // The panorama is the whole backdrop: past the top or bottom row the
+        // edge row is extended to the zenith or the nadir.
         const float el = pitch + (h_ * 0.5f - ((float)y + 0.5f)) / focal;
-        if (el >= photo_->elBottom && el <= photo_->elTop) {
-          int eb = (int)((photo_->elTop - el) / (photo_->elTop - photo_->elBottom) *
-                         (float)photo_->el);
-          if (eb < 0) eb = 0;
-          if (eb >= photo_->el) eb = photo_->el - 1;
+        int eb = (int)((photo_->elTop - el) / (photo_->elTop - photo_->elBottom) *
+                       (float)photo_->el);
+        if (eb < 0) eb = 0;
+        if (eb >= photo_->el) eb = photo_->el - 1;
           const uint8_t* rowCells = photo_->cell + eb * photo_->az;
           const uint16_t* pal = photo_->palette;
-          // One lookup per two pixels: the panorama has 512 columns over the
-          // full turn, which is about one texel per two screen pixels at this
-          // field of view, so a pair shares its texel. One 32-bit store per pair
-          // halves the fill cost (measured 14 ms -> 7 ms on the Mountains site).
+          // One lookup per two pixels, one 32-bit store: the photofield has
+          // 1024 columns over the full turn, so a texel is under two screen
+          // pixels wide and a shared pair loses nothing.
           int x = 0;
           for (; x + 1 < w_; x += 2) {
             const uint16_t c = pal[rowCells[photoAz[x]]];
@@ -704,7 +702,6 @@ void Renderer::Flush() {
           }
           for (; x < w_; ++x) dst[x] = pal[rowCells[photoAz[x]]];
           continue;
-        }
       }
       if (!useSky) {
         // No skyline: the original backdrop - sky above the horizon, ground

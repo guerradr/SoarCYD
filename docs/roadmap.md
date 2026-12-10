@@ -685,3 +685,57 @@ Verification
 Honest limit: the shear is real and measurable (the ASW15 reached 46 m/s on a
 fixed dive-climb input with shear vs 31 m/s without), but the site is not tuned
 as a DS trainer and no lap circuit is demonstrated.
+
+## v0.34 - the MountainsDynamicSoaring photofield
+
+Requested: PicaSim's "scenery mountains dynamic soaring site (panoramic)". In
+PicaSim that scenery is a pair - MountainsDynamicSoaring3D and
+MountainsDynamicSoaringPanoramic - and the panoramic one is a cubemap: six
+JPEG faces per detail level, drawn around the camera
+(Skybox::RenderUpdate), with the observer pinned to the panorama camera
+(Terrain.cpp reads cameraPos from Panorama.xml and Observer.cpp skips the
+1.65 m eye offset for TYPE_PANORAMA). The v0.33 "photo field" was a heightfield
+raycast, not a photofield; this version is the real thing.
+
+What was built
+- `tools/bake_cubemap.py`: PicaSim's six cube faces -> one equirectangular
+  palette-index table (1024 x 512, 0.35 degrees per texel, full sphere,
+  zenith to nadir). The face mapping is taken exactly from Skybox.cpp's vertex
+  and UV arrays plus its per-face rotations (right 270 about Z, back 180,
+  left 90, up 270 about Y, down 90 about Y) - front is +X with u toward -Y and
+  v toward -Z, "x is forward".
+- Sixth scenery, "MtnPhoto": flat ground, the photograph as the whole
+  backdrop, no thermals of its own ridge (it has a thermal field like Field),
+  and pilot-view only.
+- View lock: `ViewLockedForScenery()` in content.cpp. Selecting a photofield
+  forces pilot view, the VIEW row shows "Pilot (lock)" and cannot change it,
+  and the view you had comes back when you leave the site.
+
+Measured on the panel
+- The table is 512 KB and lives in flash: the largest block the ESP32 heap can
+  give is 110 KB (measured with ESP.getMaxAllocHeap()), so a 1024 x 512 table
+  cannot be held in RAM at all. Sampling from flash costs 3.9 ms of raster a
+  frame (13.5 ms against 9.6 ms with the backdrop off, identical relaunches) -
+  about a tenth of the frame. Flash is not the limit: 2.4 MB of the 3 MB app
+  partition is free.
+- At 512 x 192 in RAM (96 KB) the cost was 1.5 ms but a texel covered 3.4
+  screen pixels; at 1024 x 512 it covers 1.7. The heap now keeps its 96 KB.
+- Colour depth matters: 16-bit RGB565 texels cost 10 ms more than 8-bit
+  palette indices (25.7 vs 15.4 ms raster in the v0.33 experiments).
+
+Bugs found
+- The face basis was wrong: right/left were swapped and both caps had v along
+  the wrong axis. A seam score cannot tell a mirror from the truth (both are
+  seamless), which is why it took the actual source arrays to settle it.
+- The shared panorama allocation ran for the flash-resident photo too and
+  failed at 512 KB, silently leaving no backdrop.
+- v0.33 shipped a duplicated `photoOff` (a local shadowing the global) and two
+  `F` handlers that cancelled - the debug toggle did nothing.
+
+Verification
+- C11: every column has ground below and terrain across the middle, and 0.0 %
+  of rows across the four cube-face boundaries differ by more than 120/255 -
+  the six faces join.
+- C12: photofield sceneries are pilot-locked, ridge sceneries are not.
+- Device: A/B frames from identical relaunches differ over the whole screen
+  with the photograph on vs off; heap 223 KB with no panorama buffer.

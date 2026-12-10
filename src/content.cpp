@@ -5,6 +5,7 @@
 #include "data/glider_data.h"
 #include "data/weasel_model.h"
 #include "render/renderer.h"
+#include "terrain.h"
 
 namespace {
 using glider_data_ns::kWeasel;
@@ -101,6 +102,11 @@ void Build() {
 }  // namespace
 
 int PlaneCount() { return kPlaneCount; }
+
+bool ViewLockedForScenery(int scenery) {
+  if (scenery < 0 || scenery >= Terrain::kStyleCount) return false;
+  return Terrain::StyleAt(scenery).pilotOnly;
+}
 
 const PlaneStyle& PlaneInfo(int index) {
   Build();

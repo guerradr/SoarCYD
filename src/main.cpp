@@ -10,6 +10,7 @@
 
 #include "config.h"
 #include "cameras.h"
+#include "data/ds_panorama.h"
 #include "data/mountains_panorama.h"
 #include "photofield.h"
 #include "radio.h"
@@ -78,7 +79,10 @@ static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 static const char* const kRadioAxisNames[4] = {"AIL", "ELE", "RUD", "THR"};
 static Photofield photofield;
 static Renderer::PhotoFieldData photoData;
-static uint8_t* mountainCells = nullptr;  // the baked panorama, copied out of flash
+// One panorama buffer serves every photo site: 512 x 256 bytes is the largest,
+// and only the selected site's table lives in it (allocated once, on heap).
+static uint8_t* photoBuf = nullptr;
+static size_t photoBufBytes = 0;
 // Debug F: draw the plain backdrop instead of the panorama, to measure its cost.
 // Reset on a site change so it cannot outlive one measurement.
 static bool photoOff = false;
@@ -89,27 +93,67 @@ static ThermalField thermals;
 static FlightScore score;
 
 // Points the renderer's backdrop at the right panorama for a site: the flat
-// field's procedural palette table, or a baked photograph (the Mountains
-// panorama, baked from PicaSim's own heightfield).
+// field's procedural palette table, PicaSim's Mountains heightfield strip, or
+// its MountainsDynamicSoaring photographic cubemap. The table is copied out of
+// flash into RAM once per selection: a per-pixel flash read measured 29 ms of
+// raster.
 static void configure_photo(const TerrainStyle& st) {
   photoData.cell = nullptr;
   photoData.palette = nullptr;
   photoData.az = photoData.el = 0;
+  if (st.photo == 0) {
+    // No panorama on this site: give the memory back. One live panorama at most.
+    free(photoBuf);
+    photoBuf = nullptr;
+    photoBufBytes = 0;
+    return;
+  }
+  if (st.photo == 3) {
+    // A baked photograph is sampled straight from flash: it is half a megabyte
+    // at full panel resolution, far beyond the largest block the heap can give
+    // (measured 110 KB), and a flash read costs only about half a millisecond a
+    // frame more than a RAM copy.
+    photoData.cell = &pica_ds_photo::kCells[0][0];
+    photoData.palette = pica_ds_photo::kPalette;
+    photoData.az = pica_ds_photo::kPanW;
+    photoData.el = pica_ds_photo::kPanH;
+    photoData.elTop = pica_ds_photo::kElTop;
+    photoData.elBottom = pica_ds_photo::kElBottom;
+    return;
+  }
+  size_t need = 0;
   if (st.photo == 1) {
-    photoData.cell = photofield.cell;
+    need = (size_t)Photofield::kAz * Photofield::kEl;
+  } else {
+    need = (size_t)pica_mountains::kPanW * pica_mountains::kPanH;
+  }
+  if (!photoBuf || photoBufBytes < need) {
+    free(photoBuf);
+    photoBuf = (uint8_t*)malloc(need);
+    photoBufBytes = photoBuf ? need : 0;
+    Serial.printf("[photo] alloc %u bytes -> %p (heap %u, max block %u)\n", (unsigned)need,
+                  (void*)photoBuf, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  }
+  if (!photoBuf) return;
+  if (st.photo == 1) {
+    photofield.Build(photoBuf);
+    photoData.cell = photoBuf;
     photoData.palette = photofield.palette;
     photoData.az = Photofield::kAz;
     photoData.el = Photofield::kEl;
     photoData.elTop = Photofield::kElTop;
     photoData.elBottom = Photofield::kElBottom;
   } else if (st.photo == 2) {
-    // The panorama lives in flash, where a per-pixel read is slow. It is small
-    // enough to hold in RAM (61 KB), so it is copied once when the site is
-    // selected and sampled from there.
-    const size_t bytes = (size_t)pica_mountains::kPanW * pica_mountains::kPanH;
-    if (!mountainCells) mountainCells = (uint8_t*)malloc(bytes);
-    if (mountainCells) memcpy(mountainCells, &pica_mountains::kCells[0][0], bytes);
-    photoData.cell = mountainCells;
+    memcpy(photoBuf, &pica_mountains::kCells[0][0], need);
+    photoData.cell = photoBuf;
+    photoData.palette = pica_mountains::kPalette;
+    photoData.az = pica_mountains::kPanW;
+    photoData.el = pica_mountains::kPanH;
+    photoData.elTop = pica_mountains::kElTop;
+    photoData.elBottom = pica_mountains::kElBottom;
+  } else {
+    memcpy(photoBuf, &pica_mountains::kCells[0][0], need);
+    photoData.cell = photoBuf;
     photoData.palette = pica_mountains::kPalette;
     photoData.az = pica_mountains::kPanW;
     photoData.el = pica_mountains::kPanH;
@@ -273,6 +317,27 @@ static void apply_settings(int action) {
   settings.expo = ClampToRange(settings.expo, 0, 2);
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
+  // Photofield sites are flown from the pilot's eye only: the photograph was
+  // taken from one point, so there is nothing sensible for a chase camera to
+  // show. Selecting one forces pilot view, leaves it locked, and the view you
+  // had comes back when you leave (PicaSim pins its observer the same way).
+  static int viewBeforePhoto = -1;
+  const bool pilotLocked = ViewLockedForScenery(settings.scenery);
+  if (action & (kMenuScenery | kMenuReset)) {
+    if (pilotLocked && viewBeforePhoto < 0) {
+      viewBeforePhoto = settings.view;  // remembered before the lock forces pilot
+    } else if (!pilotLocked && viewBeforePhoto >= 0) {
+      settings.view = viewBeforePhoto;
+      viewBeforePhoto = -1;
+    }
+  }
+  if (pilotLocked) {
+    // The VIEW row still mutates the setting before we see it, so it is put
+    // back here rather than merely ignored: a locked site can never render
+    // from a chase camera.
+    settings.view = 1;
+    action &= ~kMenuView;
+  }
   if (action & kMenuReset) {
     // A factory reset also restores the radio defaults this transmitter needs.
     radio = radioDefaults();
@@ -678,13 +743,6 @@ void setup() {
   SbusBegin();
   DsmBegin(PPM_RX_PIN);
 
-  photofield.Build();
-  photoData.cell = photofield.cell;
-  photoData.palette = photofield.palette;
-  photoData.az = Photofield::kAz;
-  photoData.el = Photofield::kEl;
-  photoData.elTop = Photofield::kElTop;
-  photoData.elBottom = Photofield::kElBottom;
   pipBuf = (uint16_t*)malloc(sizeof(uint16_t) * PIP_W * PIP_H);
   Serial.printf("[mem] pip buffer %s (%u bytes), heap %u\n", pipBuf ? "ok" : "FAILED",
                 (unsigned)(sizeof(uint16_t) * PIP_W * PIP_H), ESP.getFreeHeap());
@@ -692,6 +750,9 @@ void setup() {
   load_settings();
   load_radio();
   terrain.SetStyle(settings.scenery);
+  // A photofield is flown from the pilot's eye, including across a reboot.
+  if (ViewLockedForScenery(settings.scenery)) settings.view = 1;
+  configure_photo(Terrain::StyleAt(settings.scenery));
   init_world();
 
   camera.fovY = kChaseFov;
@@ -713,7 +774,6 @@ void loop() {
   // 1/2/3 = scenery.
   static bool wireDebug = false;
   static bool checkerDebug = false;
-  static bool photoOff = false;  // debug F: draw the plain backdrop instead
   while (Serial.available() > 0) {
     const int c = Serial.read();
     if (c == 'D') RequestFrameDump();
@@ -722,8 +782,10 @@ void loop() {
     if (c == 'Y') band_self_test();
     if (c == 'W') wireDebug = !wireDebug;
     if (c == 'G') checkerDebug = !checkerDebug;
-    if (c == 'F') photoOff = !photoOff;  // debug: backdrop without the panorama
-    if (c == 'F') photoOff = !photoOff;  // debug: backdrop without the panorama
+    if (c == 'F') {
+      photoOff = !photoOff;  // debug: backdrop without the panorama
+      Serial.printf("[photo] backdrop %s\n", photoOff ? "off" : "on");
+    }
     if (c == 'M') {
       menu.Toggle();
       lastTouchMs = millis();
@@ -770,7 +832,7 @@ void loop() {
       settings.plane = (settings.plane + 1) % PlaneCount();
       apply_settings(kMenuPlane);
     }
-    if (c >= '1' && c <= '5') {
+    if (c >= '1' && c <= '6') {
       settings.scenery = c - '1';
       apply_settings(kMenuScenery);
     }

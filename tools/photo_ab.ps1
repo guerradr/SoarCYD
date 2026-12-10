@@ -11,8 +11,8 @@ function Rasters($text) {
   ([regex]::Matches($text, 'raster ([\d.]+)')) | ForEach-Object { [double]$_.Groups[1].Value }
 }
 # Both phases relaunch the site, so the camera and the visible slope match.
-$p.Write("5"); [void](Collect 1600); $a = Rasters (Collect 1800)
-$p.Write("5"); Start-Sleep -Milliseconds 120; $p.Write("F"); [void](Collect 1600); $b = Rasters (Collect 1800)
+$p.Write("6"); [void](Collect 1600); $a = Rasters (Collect 1800)
+$p.Write("6"); Start-Sleep -Milliseconds 120; $p.Write("F"); [void](Collect 1600); $b = Rasters (Collect 1800)
 $p.Close()
 "photo on : {0}" -f (($a | Select-Object -Last 3) -join ', ')
 "photo off: {0}" -f (($b | Select-Object -Last 3) -join ', ')

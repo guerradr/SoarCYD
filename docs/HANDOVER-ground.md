@@ -321,3 +321,11 @@ when site 4 is selected. Measured: no frame-rate cost (A/B from identical
 launches via `tools/photo_ab.ps1`). Two traps: the attitude window clears the
 renderer's panorama (select the backdrop after that pass), and a 16-bit texture
 read per pixel from flash cost 10-29 ms - use palette indices and a RAM copy.
+
+## v0.34 note - real photofield
+
+The DS photofield is PicaSim's cubemap, baked by tools/bake_cubemap.py into
+src/data/ds_panorama.h (1024x512 palette-index equirect, 512 KB flash, full
+sphere). It is sampled from flash (3.9 ms a frame) because the ESP32 heap's
+largest block is 110 KB. Photofield sites are pilot-only: the photograph was
+taken from one point. The sun is not drawn over a photographic backdrop.

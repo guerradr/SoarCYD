@@ -42,7 +42,7 @@ const float kCoastTrees[][2] = {{110, -120}, {86, -40}, {120, 40}, {96, 110},
 const float kFieldTrees[][2] = {{70, -90}, {110, 30}, {-80, 60}, {40, 140},
                                 {-120, -40}, {150, 120}};
 
-static const TerrainStyle kStyles[5] = {
+static const TerrainStyle kStyles[6] = {
     // name       h    scaleX scaleY step  valley              ridge
     //                                                          tree                peak
     {"Meadow", 70.0f, 75.0f, 350.0f, 30.0f, 25.0f,
@@ -75,14 +75,26 @@ static const TerrainStyle kStyles[5] = {
      RGB565(86, 112, 88), RGB565(120, 118, 112), RGB565(24, 42, 28),
      RGB565(236, 240, 246), 0.55f,
      RGB565(32, 76, 160), RGB565(182, 208, 236), RGB565(138, 150, 158), 2, false, true},
+
+    // PicaSim's MountainsDynamicSoaring panorama as a true photofield: the
+    // backdrop is the photographic cubemap (src/data/ds_panorama.h), the ground
+    // is flat, and flight is from the pilot's eye only - the photo was taken
+    // from one point, so any other camera shows it from the wrong place.
+    {"MtnPhoto", 0.0f, 75.0f, 350.0f, 40.0f, 25.0f,
+     RGB565(96, 132, 76), RGB565(88, 122, 70), RGB565(30, 56, 30),
+     RGB565(88, 122, 70), 1.01f,
+     RGB565(84, 132, 196), RGB565(186, 208, 232), RGB565(160, 176, 168), 3, true, false,
+     true},
 };
 
-static const TreeSet kTreeSets[5] = {
+static const TreeSet kTreeSets[6] = {
     {kMeadowTrees, 6, 9.0f},
     {kAlpineTrees, 6, 12.0f},
     {kCoastTrees, 7, 7.0f},
     {kFieldTrees, 6, 11.0f},
     {kAlpineTrees, 6, 12.0f},
+    // The photofield's own photograph has the trees: nothing is drawn over it.
+    {kMeadowTrees, 0, 9.0f},
 };
 
 inline float RidgeHeight(const TerrainStyle& s, float x, float y) {
@@ -344,5 +356,8 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
     r.AddTriangle(i0, i1, i2, st.tree);
   }
 
-  DrawSun(r, cam);
+  // The sun is drawn for the analytic and heightfield skies. A photographic
+  // panorama already has the sun in it (a second one would be a double image),
+  // so the photo sites get none.
+  if (st.photo < 3) DrawSun(r, cam);
 }
