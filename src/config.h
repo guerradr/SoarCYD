@@ -2,6 +2,8 @@
 #ifndef PICASIM_CONFIG_H
 #define PICASIM_CONFIG_H
 
+#define PICASIM_VERSION "0.41"
+
 // Display (ST7789 320x240 landscape, HSPI) - the pins proven in the StickTime CYD port.
 #define SCR_W 320
 #define SCR_H 240

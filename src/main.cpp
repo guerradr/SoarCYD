@@ -28,8 +28,10 @@
 #include "sim/flight.h"
 #include "sim/step_policy.h"
 #include "terrain.h"
+#include "ui/hud.h"
 #include "ui/menu.h"
 #include "ui/radio_page.h"
+#include "ui/start_screen.h"
 #include "wind_vane.h"
 
 static TFT_eSPI tft;
@@ -50,8 +52,12 @@ static SbusState sbus;
 static dsm_state dsm;
 static Preferences prefs;
 static Menu menu;
+static StartScreen startScreen;
 static Settings settings;
 static const char* inputName = "touch";
+static bool uiDirty = true;            // start screen needs a redraw
+static uint32_t lastTouchMs = 0;       // last finger/serial tap acted
+static uint32_t flightHintUntil = 0;   // boot hint deadline after FLY
 
 static float channels[10] = {0};
 static bool rcValid = false;
@@ -387,6 +393,7 @@ static void start_flight() {
 //------------------------------------------------------------------------------
 static void apply_settings(int action) {
   if (action == kMenuNone) return;
+  uiDirty = true;
   // Anything that reaches here can set these, so clamp before indexing.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
   settings.scenery = ClampToRange(settings.scenery, 0, Terrain::kStyleCount - 1);
@@ -451,6 +458,28 @@ static void apply_settings(int action) {
 }
 
 //------------------------------------------------------------------------------
+static void handle_start_action(int action) {
+  if (action == kStartFly && startScreen.IsOpen()) {
+    startScreen.Close();
+    launch();
+    flightHintUntil = millis() + 6000;
+    lastTouchMs = millis();
+    uiDirty = true;
+    Serial.println("[start] FLY");
+  } else if (action == kStartSetup && startScreen.IsOpen()) {
+    menu.SetOpen(true);
+    lastTouchMs = millis();
+    uiDirty = true;
+    Serial.println("[start] SETUP");
+  } else if (action == kStartRadio && startScreen.IsOpen()) {
+    radioPage.Open();
+    lastTouchMs = millis();
+    uiDirty = true;
+    Serial.println("[start] RADIO");
+  }
+}
+
+//------------------------------------------------------------------------------
 static void touch_map(int rx, int ry, int* sx, int* sy) {
   const int x = (int)ClampToRange(rx, 200, 3900);
   const int y = (int)ClampToRange(ry, 200, 3900);
@@ -461,7 +490,6 @@ static void touch_map(int rx, int ry, int* sx, int* sy) {
 //------------------------------------------------------------------------------
 // Everything one finger contact does, from both the real panel and the
 // synthetic serial point used by the tools (S x y / X).
-static uint32_t lastTouchMs = 0;  // when the finger (or serial tap) last acted
 
 // Synthetic serial tap (S x y) and single-tap radio handling. Real panel
 // touches use the Press/Move/Release sequence in read_input so a drag can
@@ -469,6 +497,7 @@ static uint32_t lastTouchMs = 0;  // when the finger (or serial tap) last acted
 static void touch_point(int sx, int sy, bool fresh, bool crashed) {
   (void)fresh;
   lastTouchMs = millis();
+  uiDirty = true;
   if (radioPage.IsOpen()) {
     bool changed = false;
     radioPage.Touch(sx, sy, &radio, radioMapped, &changed);
@@ -493,6 +522,12 @@ static void touch_point(int sx, int sy, bool fresh, bool crashed) {
     bool consumed = false;
     const int action = menu.Touch(sx, sy, &settings, &consumed);
     apply_settings(action);
+    return;
+  }
+  if (startScreen.IsOpen()) {
+    bool consumed = false;
+    const int action = startScreen.Touch(sx, sy, &consumed);
+    handle_start_action(action);
     return;
   }
   if (crashed) {
@@ -579,16 +614,22 @@ static void read_input(bool crashed) {
   static bool wasDown = false;
   static bool setupTapPending = false, setupTapMoved = false, stickOwned = false;
   static int setupTapX = 0, setupTapY = 0;
+  static int lastSx = 0, lastSy = 0;
 
   if (!down) {
     if (wasDown) {
       lastTouchMs = millis();
+      uiDirty = true;
       if (radioPage.IsOpen()) {
         // Radio page taps are handled on press; release does nothing.
       } else if (menu.IsOpen()) {
         bool consumed = false;
         const int action = menu.Release(&settings, &consumed);
         apply_settings(action);
+      } else if (startScreen.IsOpen()) {
+        bool consumed = false;
+        const int action = startScreen.Release(lastSx, lastSy, &consumed);
+        handle_start_action(action);
       } else if (setupTapPending && !setupTapMoved && !crashed) {
         menu.SetOpen(true);
         Serial.println("[menu] opened by setup tap");
@@ -602,6 +643,9 @@ static void read_input(bool crashed) {
   const TS_Point p = touch.getPoint();
   int sx, sy;
   touch_map(p.x, p.y, &sx, &sy);
+  lastSx = sx;
+  lastSy = sy;
+  uiDirty = true;
   if (!wasDown) {
     // Finger down.
     lastTouchMs = millis();
@@ -611,6 +655,9 @@ static void read_input(bool crashed) {
     } else if (menu.IsOpen()) {
       bool consumed = false;
       menu.Press(sx, sy, &settings, &consumed);
+    } else if (startScreen.IsOpen()) {
+      bool consumed = false;
+      startScreen.Press(sx, sy, &consumed);
     } else if (crashed) {
       launch();
     } else if (Menu::InStickZone(sx, sy)) {
@@ -634,6 +681,9 @@ static void read_input(bool crashed) {
     } else if (menu.IsOpen()) {
       bool consumed = false;
       menu.Move(sx, sy, &consumed);
+    } else if (startScreen.IsOpen()) {
+      bool consumed = false;
+      startScreen.Move(sx, sy, &consumed);
     } else if (stickOwned) {
       touchStick = TouchStickAxes(sx, sy, 86, 168, 64.0f);
       touchActive = true;
@@ -731,7 +781,7 @@ static void render_pip(Renderer& r) {
 
 //------------------------------------------------------------------------------
 static void blit_pip(Renderer& r) {
-  if (settings.pip != 0) return;
+  if (settings.pip != 0 || !pipBuf) return;
   // A settings panel owns the whole screen area it needs; the window would
   // otherwise sit on top of its right-hand column.
   if (menu.IsOpen() || radioPage.IsOpen()) return;
@@ -741,90 +791,6 @@ static void blit_pip(Renderer& r) {
   r.FillRect(PIP_X - 1, PIP_Y - 1, 1, PIP_H + 2, RGB565(205, 215, 225));
   r.FillRect(PIP_X + PIP_W, PIP_Y - 1, 1, PIP_H + 2, RGB565(205, 215, 225));
   r.Image(PIP_X, PIP_Y, PIP_W, PIP_H, pipBuf, kPipKey, true);
-}
-
-//------------------------------------------------------------------------------
-// Small wind vane at the top of the screen. The needle shows the air flow
-// relative to the view: the tail is where the wind comes from, the arrowhead
-// is where it is going. Flying along the ridge, a needle pointing across the
-// dial means the slope is not square to the wind.
-static void queue_wind_vane(Renderer& r, const Vec3& wind, const Camera& cam) {
-  const int cx = SCR_W / 2, cy = 25, radius = 15;
-  const uint16_t ringCol = RGB565(222, 234, 246);
-  const uint16_t needleCol = RGB565(255, 224, 90);
-  r.Ring(cx, cy, radius, ringCol);
-
-  char buf[24];
-  float sx, sy;
-  if (!WindVaneDir(wind, cam.forward, &sx, &sy)) {
-    r.Text(cx - 12, cy + radius + 2, "calm", ringCol, 1);
-    return;
-  }
-  const float speed = sqrtf(wind.x * wind.x + wind.y * wind.y);
-  const int rr = radius - 3;
-  const int tx = cx + (int)(sx * rr), ty = cy + (int)(sy * rr);
-  // The tail of the needle is the upwind side: where the wind comes from.
-  r.Line(cx - (int)(sx * rr), cy - (int)(sy * rr), tx, ty, needleCol, 2);
-  // Two barbs at the arrowhead, back along the flow, make it unambiguous.
-  const float c = cosf(0.6f), s = sinf(0.6f);
-  for (int k = -1; k <= 1; k += 2) {
-    const float bx = -sx * c - (-sy) * s * k;
-    const float by = -sx * s * k + (-sy) * c;
-    r.Line(tx, ty, tx + (int)(bx * 6.0f), ty + (int)(by * 6.0f), needleCol, 2);
-  }
-  snprintf(buf, sizeof buf, "%.0f m/s", speed);
-  r.Text(cx - (int)strlen(buf) * 3, cy + radius + 2, buf, ringCol, 1);
-}
-
-//------------------------------------------------------------------------------
-static void queue_hud(Renderer& r, float fps, float vario) {
-  char buf[64];
-  const uint16_t bg = TFT_BLACK;
-  r.FillRect(0, 0, 84, 28, bg);
-  snprintf(buf, sizeof buf, "%4.1f m/s", glider.Speed());
-  r.Text(3, 2, buf, TFT_WHITE, 1);
-  snprintf(buf, sizeof buf, "AGL %4.0f m",
-           glider.Altitude() - terrain.Height(glider.Body().pos.x, glider.Body().pos.y));
-  r.Text(3, 11, buf, TFT_WHITE, 1);
-
-  r.FillRect(0, 30, 84, 9, bg);
-  snprintf(buf, sizeof buf, "vario %+4.1f", vario);
-  r.Text(3, 31, buf, vario >= 0 ? TFT_GREEN : TFT_ORANGE, 1);
-
-  // Air under the model: a thermal core, or the sink ring around one. This is
-  // what tells a pilot to stay in the lift instead of reading the vario only.
-  const Vec3 pos = glider.Body().pos;
-  const float agl = pos.z - terrain.Height(pos.x, pos.y);
-  const float lift = world.thermals ? world.thermals->Lift(pos, agl) : 0.0f;
-  if (lift > 1.2f) {
-    r.FillRect(66, 30, 30, 9, bg);
-    r.Text(66, 31, "CORE", TFT_GREEN, 1);
-  } else if (lift < -0.8f) {
-    r.FillRect(66, 30, 30, 9, bg);
-    r.Text(66, 31, "SINK", TFT_ORANGE, 1);
-  }
-
-  // Flight clock and the best so far.
-  char t[8], b[8];
-  FormatDuration(t, sizeof t, score.current);
-  FormatDuration(b, sizeof b, score.best);
-  r.FillRect(0, 40, 120, 9, bg);
-  snprintf(buf, sizeof buf, "T %s  best %s", t, b);
-  r.Text(3, 40, buf, score.BeatsBest() ? TFT_GREEN : TFT_WHITE, 1);
-
-  // Right-aligned left of the attitude window, which owns the top-right corner.
-  // The black backing is sized to the text: a spare fixed-width box used to
-  // leave a black stripe on the panel when the window was off.
-  {
-    const int nameW = (int)strlen(inputName) * 6;
-    const int nameX = SCR_W - PIP_W - 10 - nameW;
-    r.FillRect(nameX - 1, 1, nameW + 2, 9, bg);
-    r.Text(nameX, 2, inputName, rcValid ? TFT_GREEN : TFT_YELLOW, 1);
-  }
-
-  r.FillRect(SCR_W - 45, SCR_H - 9, 45, 9, bg);
-  snprintf(buf, sizeof buf, "%.0f fps", fps);
-  r.Text(SCR_W - 3 - (int)strlen(buf) * 6, SCR_H - 9, buf, TFT_DARKGREY, 1);
 }
 
 //------------------------------------------------------------------------------
@@ -894,7 +860,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.40 ===");
+  Serial.printf("=== PicaSim CYD %s ===\n", PICASIM_VERSION);
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
@@ -937,6 +903,9 @@ void setup() {
   camera.nearZ = 0.3f;
   camera.farZ = 500.0f;
   start_flight();
+  startScreen.Open();
+  uiDirty = true;
+  Serial.println("[start] screen open");
 
   Serial.printf("[sim] %s %.3f kg, %d panels, scene %s %.0f m, heap %u\n",
                 PlaneDef(settings.plane).name, PlaneDef(settings.plane).mass,
@@ -954,7 +923,11 @@ void loop() {
   static bool checkerDebug = false;
   while (Serial.available() > 0) {
     const int c = Serial.read();
-    if (c == 'D') RequestFrameDump();
+    uiDirty = true;
+    if (c == 'D') {
+      RequestFrameDump();
+      uiDirty = true;
+    }
     if (c == 'R') launch();
     if (c == 'T') display_self_test();
     if (c == 'Y') band_self_test();
@@ -981,9 +954,13 @@ void loop() {
       const int sx = Serial.parseInt();
       const int sy = Serial.parseInt();
       if (sx >= 0 && sx < SCR_W && sy >= 0 && sy < SCR_H) {
+        const bool wasMenu = menu.IsOpen();
+        const bool wasRadio = radioPage.IsOpen();
+        const bool wasStart = startScreen.IsOpen();
         touch_point(sx, sy, true, glider.Crashed());
         // Only start a synthetic drag when the tap was not eaten by a panel.
-        if (!menu.IsOpen() && !radioPage.IsOpen() && !glider.Crashed()) {
+        if (!wasMenu && !wasRadio && !wasStart && !menu.IsOpen() && !radioPage.IsOpen() &&
+            !startScreen.IsOpen() && !glider.Crashed()) {
           heldStick = true;
           heldAxes = touchStick;
         }
@@ -1099,9 +1076,19 @@ void loop() {
       Menu::IdleExpired(millis(), lastTouchMs)) {
     menu.Close();
     radioPage.Close();
+    uiDirty = true;
     Serial.println("[menu] closed after idle");
   }
-  if (!menu.IsOpen() && !radioPage.IsOpen()) {
+  // The start screen pauses the flight and is only redrawn on input (or for a
+  // serial frame dump); between inputs the panel keeps its last frame.
+  const bool needRender = !startScreen.IsOpen() || uiDirty || FrameDumpPending() || bindDirty ||
+                          DsmBindActive(&bindWiz);
+  if (!needRender) {
+    lastUs = micros();
+    delay(5);
+    return;
+  }
+  if (!menu.IsOpen() && !radioPage.IsOpen() && !startScreen.IsOpen()) {
     const int steps = stepper.Advance(realDt, PHYS_DT);
     const uint32_t tPhys0 = micros();
     for (int i = 0; i != steps; ++i) glider.Update(PHYS_DT, world);
@@ -1139,10 +1126,13 @@ void loop() {
   // frame (immediately when switched on) and reuse the last buffer between
   // renders, halving its cost without flicker.
   const bool pipSettingChanged = settings.pip != pipLastSetting;
-  pipLastSetting = settings.pip;
   const uint32_t tPip0 = micros();
-  if (settings.pip == 0 && (pipSettingChanged || (pipCycle & 1u) == 0)) render_pip(renderer);
-  pipCycle++;
+  if (!startScreen.IsOpen()) {
+    pipLastSetting = settings.pip;
+    if (settings.pip == 0 && pipBuf && (pipSettingChanged || (pipCycle & 1u) == 0))
+      render_pip(renderer);
+    pipCycle++;
+  }
   pipUs += micros() - tPip0;
   renderer.Begin(camera, display);
   renderer.SetSky(style.skyTop, style.skyHorizon);
@@ -1152,24 +1142,45 @@ void loop() {
   DrawGliderShadow(renderer, glider, terrain);
   const PlaneStyle& plane = PlaneInfo(settings.plane);
   DrawGlider(renderer, glider, PlaneMesh(settings.plane), plane.wing, plane.fuselage);
-  // HUD Off hides all flight text/dials/fps/input name; the attitude window
-  // (its own row), touch ring and crash message remain independent.
-  if (settings.hud == 0) {
-    queue_hud(renderer, fps, vario);
-    queue_wind_vane(renderer, world.wind, camera);
-  }
-  queue_touch_ring(renderer);
-  blit_pip(renderer);
-  // Brief boot hint instead of a permanent SETUP button overlay.
-  {
-    static const uint32_t bootMs = millis();
-    if (!menu.IsOpen() && !radioPage.IsOpen() && (uint32_t)(millis() - bootMs) < 6000)
-      renderer.Text(4, SCR_H - 18, "tap outside stick: setup", RGB565(190, 205, 220), 1);
+  // Start screen (paused preview + buttons) or the flight HUD. HUD Off hides
+  // the flight HUD layer; the attitude window, touch ring and crash message
+  // have their own independent flags.
+  if (startScreen.IsOpen()) {
+    startScreen.Draw(renderer, settings, score.best);
+  } else {
+    const Vec3 gpos = glider.Body().pos;
+    HudData hd;
+    hd.speed = glider.Speed();
+    hd.agl = gpos.z - terrain.Height(gpos.x, gpos.y);
+    hd.vario = vario;
+    hd.fps = fps;
+    hd.lift = world.thermals ? world.thermals->Lift(gpos, hd.agl) : 0.0f;
+    hd.timeSec = score.current;
+    hd.bestSec = score.best;
+    hd.beatsBest = score.BeatsBest();
+    hd.inputName = inputName;
+    hd.rcValid = rcValid;
+    hd.wind = world.wind;
+    hd.camForward = camera.forward;
+#ifdef PICASIM_RELEASE
+    const bool devBuild = false;
+#else
+    const bool devBuild = true;
+#endif
+    const uint32_t hudFlags =
+        HudVisibleFlags(settings.hud == 0, devBuild, touchActive, glider.Crashed(),
+                        settings.pip == 0 && pipBuf != nullptr, hd.lift);
+    DrawHud(renderer, hd, hudFlags);
+    if (hudFlags & kHudStickRing) queue_touch_ring(renderer);
+    if (hudFlags & kHudPip) blit_pip(renderer);
+    if (!menu.IsOpen() && !radioPage.IsOpen() && (int32_t)(flightHintUntil - millis()) > 0)
+      DrawBootHint(renderer);
   }
   menu.Draw(renderer, settings, score.best);
   radioPage.Draw(renderer, radio, radioMapped, rcValid);
 
-  bool showCrash = glider.Crashed() && !menu.IsOpen();
+  bool showCrash = glider.Crashed() && !menu.IsOpen() && !radioPage.IsOpen() &&
+                   !startScreen.IsOpen();
   if (showCrash) {
     // With no one at the screen (or a TX in hand) keep the demo flying.
     static uint32_t crashedSince = 0;
@@ -1184,9 +1195,7 @@ void loop() {
       FormatDuration(b, sizeof b, score.best);
       const bool record = score.current >= score.best - 0.01f && score.current > 0.0f;
       snprintf(msg, sizeof msg, record ? "CRASHED %s  BEST %s" : "CRASHED %s  best %s", t, b);
-      renderer.FillRect(0, SCR_H / 2 - 6, SCR_W, 9, TFT_BLACK);
-      renderer.Text((SCR_W - (int)strlen(msg) * 6) / 2, SCR_H / 2 - 5, msg,
-                    record ? TFT_GREEN : TFT_RED, 1);
+      DrawCrashBanner(renderer, msg, record);
     }
   }
   // The backdrop is selected here, after the attitude window: that pass runs on
@@ -1206,6 +1215,7 @@ void loop() {
   const uint32_t tFlush = micros();
   renderer.Flush();
   bindDirty = false;
+  uiDirty = false;
   const uint32_t tEnd = micros();
   buildUs += tFlush - tBuild;
   flushUs += tEnd - tFlush;

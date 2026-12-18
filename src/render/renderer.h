@@ -112,6 +112,17 @@ class Renderer {
   // list is silently dropped, which is how the radio buttons and the lower menu
   // rows vanished; tests assert the budget is never reached.
   int OverlaysUsed() const { return no_; }
+  // Read-only snapshot of a queued overlay (used by the HUD/start-screen
+  // tests to check colours, text lengths and bounding boxes). Kind ids:
+  // 0 text, 1 rect, 2 line, 3 ring, 4 dot, 5 image.
+  struct OverlayInfo {
+    uint8_t kind;
+    int16_t x, y, w, h;
+    uint16_t colour;
+    uint8_t scale;
+    char text[32];
+  };
+  bool OverlayAt(int index, OverlayInfo* out) const;
   // Time split of the last Flush(), for the performance budget. Zero on hosts
   // without micros().
   uint32_t RasterUs() const { return rasterUs_; }

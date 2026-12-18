@@ -15,7 +15,8 @@ Everything runs in the ESP32's internal memory.
 | CYD firmware builds (`cyd2usb`, `cyd2usb_release`) | verified on this PC |
 | Renderer + terrain + glider frame | verified on the PC (image above) and on the device (numeric frame dumps) |
 | Flight model (Weasel, plus two derived variants) | verified on the PC: stable glide, symmetric elevator response, 9 plane/site combinations fly |
-| Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, ~215 KB heap free on flight sites, 20-24 fps steady (v0.39) |
+| Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, ~215 KB heap free on flight sites, 20-24 fps steady (v0.39/v0.41) |
+| HUD redesign + start screen (v0.41) | verified on the CYD: start/menu/radio frames, Meadow/MtnPhoto HUD frames, HUD delta 0.58 ms raster, Meadow pilot 8.55 ms vs 8.2 ms v0.39 |
 | DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
 | Touch settings menu, touch stick | verified on the CYD over the same code path a finger uses |
 | Display image quality | measured only as numbers (frame dumps); needs eyes on the panel for "does it look good" |
@@ -94,6 +95,11 @@ never blocks the game loop.
 
 ## Controls
 
+- **Start screen** (boot): PICASIM title, version, current plane/site and best
+  time over a frozen preview, with FLY / SETUP / RADIO buttons. FLY launches;
+  SETUP opens the settings panel over the start screen (RESUME returns to it);
+  RADIO opens Radio Setup. The flight is paused and the screen is redrawn only
+  on input.
 - **DSM2/DSMX satellite** (GPIO 27, primary): physical TX channels 1..4, mapped
   to the axes by the Radio Setup ORDER preset (default TAER; choose AETR or
   RETA for a transmitter that uses that order).
@@ -143,8 +149,13 @@ Switch views with the **VIEW** row in SETUP, or `V` on the serial console.
 
 The air is alive away from the ridge: each site has four drifting thermal
 columns with a ring of sink around them, so leaving the slope is a real choice.
-The HUD shows `CORE` when the air under the model is rising, `SINK` when it is
-descending, and your flight time against the best time stored on the board.
+The HUD uses the same navy/slate palette as the menu: a top-left card with
+speed, AGL and climb + bar (green lift, orange sink), a top-centre card with
+flight time, best time and wind vane, the top-right attitude window with a
+small input label, and an fps readout in dev builds only. It shows `CORE` when
+the air under the model is rising and `SINK` when it is descending. HUD Off
+hides the flight HUD layer while keeping the attitude window, touch-stick ring
+and crash message.
 
 ## Build and checks
 

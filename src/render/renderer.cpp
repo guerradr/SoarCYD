@@ -1,6 +1,7 @@
 #include "renderer.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -432,6 +433,23 @@ void Renderer::AddOverlay(Overlay& o) {
 }
 
 //==============================================================================
+bool Renderer::OverlayAt(int index, OverlayInfo* out) const {
+  if (!out || index < 0 || index >= no_) return false;
+  const Overlay& o = overlays_[index];
+  out->kind = (uint8_t)o.kind;
+  out->x = o.x;
+  out->y = o.y;
+  out->w = o.w;
+  out->h = o.h;
+  out->colour = o.colour;
+  out->scale = o.scale;
+  size_t i = 0;
+  for (; o.text[i] != 0 && i + 1 < sizeof(out->text); ++i) out->text[i] = o.text[i];
+  out->text[i] = 0;
+  return true;
+}
+
+//==============================================================================
 void Renderer::Text(int x, int y, const char* text, uint16_t colour, uint8_t scale) {
   Overlay o;
   o.kind = Overlay::OV_TEXT;
@@ -529,6 +547,28 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
         const int s = o.scale;
         // Reject the whole string for bands it cannot touch (most bands).
         if (o.y + 7 * s <= bandY || o.y >= bandY + bandH) break;
+        if (s == 1) {
+          // HUD labels are scale 1: write glyph pixels directly without the
+          // per-pixel scale loops.
+          int cx = o.x;
+          for (const char* p = o.text; *p != 0; ++p) {
+            const uint8_t ch = (uint8_t)*p;
+            for (int col = 0; col != 5; ++col) {
+              const uint8_t bits = kFont5x7[ch * 5 + col];
+              if (bits == 0) continue;
+              const int px = cx + col;
+              if (px < 0 || px >= w_) continue;
+              for (int row = 0; row != 7; ++row) {
+                if ((bits & (1u << row)) == 0) continue;
+                const int py = o.y + row;
+                if (py >= bandY && py < bandY + bandH)
+                  colourBuf[(py - bandY) * w_ + px] = o.colour;
+              }
+            }
+            cx += 6;
+          }
+          break;
+        }
         int cx = o.x;
         for (const char* p = o.text; *p != 0; ++p) {
           const uint8_t ch = (uint8_t)*p;
@@ -556,9 +596,27 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
       case Overlay::OV_RECT: {
         const int y0 = Maximum(o.y, bandY);
         const int y1 = Minimum(o.y + o.h, bandY + bandH);
+        const int x0 = Maximum(o.x, 0);
+        const int x1 = Minimum(o.x + o.w, w_);
+        if (x0 >= x1 || y0 >= y1) break;
+        // Overlays are HUD/menu panels: fill two RGB565 pixels per 32-bit
+        // store (handling odd alignment) so the panels cost far less raster.
+        typedef uint32_t __attribute__((may_alias)) U32Alias;
+        const uint16_t col = o.colour;
+        const uint32_t pair = ((uint32_t)col << 16) | col;
         for (int y = y0; y < y1; ++y) {
-          uint16_t* dst = colourBuf + (y - bandY) * w_;
-          for (int x = Maximum(o.x, 0); x < Minimum(o.x + o.w, w_); ++x) dst[x] = o.colour;
+          uint16_t* dst = colourBuf + (y - bandY) * w_ + x0;
+          int n = x1 - x0;
+          if (((uintptr_t)dst & 2u) != 0) {
+            *dst++ = col;
+            --n;
+          }
+          U32Alias* d32 = (U32Alias*)dst;
+          while (n >= 2) {
+            *d32++ = pair;
+            n -= 2;
+          }
+          if (n != 0) *dst = col;
         }
         break;
       }

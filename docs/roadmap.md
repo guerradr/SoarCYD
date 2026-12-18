@@ -1378,3 +1378,62 @@ Implemented and verified; tag `v0.40-menu-hud-setup`.
   - Previously captured `pc\\device_v040_hud_on.png` and `_hud_off.png` are the
     clean recapture after the first batch let two long serial frame dumps
     exceed the 30 s idle window.
+
+### v0.41 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.41-hud-start-screen`.
+
+**Changes**
+- `src/ui/hud.h/.cpp`: menu-palette flight HUD (navy cards, slate rows, white
+  labels, yellow values, green lift/title, orange sink; no opaque black
+  rectangles). Top-left card: speed, AGL, climb value + centred bar; top-centre
+  card: flight timer, best time and wind vane; top-right small input-source
+  card above the attitude window; fps readout only in dev builds. `HudData`,
+  `HudVisibleFlags()` (single source of truth for HUD On/Off), `DrawBootHint`
+  and `DrawCrashBanner` (navy banner, no black strip) live here. All HUD text
+  is scale 1, fits the 31-character overlay limit and stays clear of the PIP
+  frame and touch-stick ring.
+- `src/ui/start_screen.h/.cpp`: PICASIM title, version (`config.h`
+  `PICASIM_VERSION`), plane/site summary, best time and FLY / SETUP / RADIO
+  buttons over the frozen 3D launch preview; Press/Move/Release touch handling
+  with drag cancellation; full start-screen overlay drawn in the menu palette.
+- `src/main.cpp`: boots to the start screen with flight paused and rendering
+  skipped between inputs (`uiDirty`); FLY closes it and launches, SETUP opens
+  the menu over it (RESUME/outside/idle returns to the start screen), RADIO
+  opens Radio Setup (BACK returns). Start-button taps work through the same
+  touch path as a finger; boot banner now reads `0.41` from `PICASIM_VERSION`.
+  Flight HUD now uses `HudData`/`DrawHud`; PIP, stick ring and crash banner use
+  independent visibility flags; the 6 s flight hint uses the navy card.
+- `src/render/renderer.cpp/.h`: read-only `OverlayAt` snapshot API for tests;
+  `OV_RECT` fills two RGB565 pixels per 32-bit store with clamped bounds once
+  per rect; `OV_TEXT` has a direct scale-1 glyph fast path. HUD card drawing
+  avoids hidden overdraw (slate panel + navy frame/gap strips, compact cards,
+  dynamic input/fps label widths).
+- `pc/hud_test.cpp` + `tools/check_fast.ps1`: H1/H1b palette/no-black/text
+  limit/items, H2 exact On/Off visibility, H3 PIP/stick-ring avoidance, H4
+  overlay budget headroom, H5 start-screen palette/title/version/summary/
+  buttons, H6 button hit-testing/drag cancellation/consumption.
+- `README.md`: documented start screen and redesigned HUD.
+
+**Verification**
+- `tools\\check_fast.ps1`: exit 0, all gates green including new `hud_test`
+  (H1 PASS rects 15 texts 14; H4 PASS hud 33 full frame 46/96 headroom 50).
+- Device (COM5, boot banner `=== PicaSim CYD 0.41 ===`):
+  - Start screen frame `pc\\device_v041_start.png` shows PICASIM v0.41,
+    PLANE/SITE summary, BEST and FLY/SETUP/RADIO buttons over the preview;
+    static redraw-only-on-input verified by holding the start screen across
+    serial idle periods.
+  - Start buttons: `S 160 178` logged `[start] SETUP` (menu over start screen in
+    `pc\\device_v041_start_menu.png`); `S 216 212` RESUME returned to start;
+    `S 234 178` logged `[start] RADIO` (`device_v041_start_radio.png`);
+    `S 276 207` BACK returned; `S 86 178` logged `[start] FLY`.
+  - Frames on final build: `pc\\device_v041_hud_meadow.png` (Meadow chase,
+    compact menu-palette HUD + hint), `device_v041_hud_mtnphoto.png`
+    (MtnPhoto photo scene + HUD), `device_v041_hud_meadow_off.png` (HUD Off:
+    only attitude window remains, no HUD layer).
+  - HUD cost: deterministic relaunch runs on Meadow gave HUD On 15.84 ms vs
+    HUD Off 15.26 ms raster = **+0.58 ms** (<= 1 ms budget; v0.39 HUD also had
+    overlay cost, so the increase over the v0.39 HUD is no larger). Meadow
+    pilot view raster 8.55 ms (7.8..10.5) at 23 fps vs v0.39 baseline 8.2 ms
+    (+0.35 ms). MtnPhoto raster 15.23..15.70 ms at ~19-20 fps vs v0.39
+    baseline 15.3 ms (within noise).

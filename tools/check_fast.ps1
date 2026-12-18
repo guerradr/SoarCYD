@@ -37,6 +37,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "content test build failed" }
     & ./pc/content_test.exe
     if ($LASTEXITCODE -ne 0) { throw "plane/scenery/menu check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/hud_test.cpp src/ui/hud.cpp src/ui/start_screen.cpp src/ui/menu.cpp src/content.cpp src/terrain.cpp src/render/renderer.cpp -o pc/hud_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "HUD/start screen test build failed" }
+    & ./pc/hud_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "HUD/start screen check failed" }
     & $zig c++ -std=c++17 -O2 -I src pc/radio_test.cpp src/ui/radio_page.cpp src/render/renderer.cpp -o pc/radio_test.exe
     if ($LASTEXITCODE -ne 0) { throw "radio test build failed" }
     & ./pc/radio_test.exe
