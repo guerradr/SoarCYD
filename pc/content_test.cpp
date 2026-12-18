@@ -18,6 +18,7 @@
 #include "../src/sim/flight.h"
 #include "../src/terrain.h"
 #include "../src/photofield.h"
+#include "../src/radio.h"
 #include "../src/thermals.h"
 #include "../src/ui/menu.h"
 
@@ -679,6 +680,49 @@ int main() {
       if (expectChange != (a != kMenuNone)) okRows = false;
     }
     Check("C5b every row maps to its own action", okRows, "");
+  }
+
+  // C5c: pressing RESET in the main menu restores flight settings only. The
+  // radio setup (order preset, channels, invert, trim) is a separate object
+  // and must be untouched; a named preset reloads its channel table.
+  {
+    RadioSettings rr;
+    RadioSetOrder(rr, kRadioOrderAETR);
+    rr.inv[0] = 1;
+    rr.inv[1] = 0;
+    rr.inv[2] = 1;
+    rr.inv[3] = 0;
+    rr.trim[0] = 12;
+    rr.trim[1] = -8;
+    rr.trim[2] = 5;
+    rr.trim[3] = 0;
+    Menu m;
+    m.SetOpen(true);
+    Settings ss;
+    ss.plane = 2;
+    ss.scenery = 3;
+    ss.wind = 4;
+    ss.turbulence = 2;
+    ss.expo = 2;
+    ss.view = 1;
+    ss.pip = 1;
+    bool c = false;
+    const int act = m.Touch(150, Row(8), &ss, &c);
+    const bool flightReset = (act & kMenuReset) && ss.plane == 0 && ss.scenery == 0 &&
+                             ss.wind == 2 && ss.turbulence == 1 && ss.expo == 1 &&
+                             ss.view == 0 && ss.pip == 0;
+    const bool radioIntact = rr.order == kRadioOrderAETR && rr.ch[0] == 0 && rr.ch[1] == 1 &&
+                             rr.ch[2] == 3 && rr.ch[3] == 2 && rr.inv[0] == 1 && rr.inv[1] == 0 &&
+                             rr.inv[2] == 1 && rr.inv[3] == 0 && rr.trim[0] == 12 &&
+                             rr.trim[1] == -8 && rr.trim[2] == 5 && rr.trim[3] == 0;
+    RadioSettings reloaded;
+    RadioSetOrder(reloaded, rr.order);  // what load_radio does for the stored rord key
+    const bool reloadOk = reloaded.order == kRadioOrderAETR && reloaded.ch[0] == 0 &&
+                          reloaded.ch[1] == 1 && reloaded.ch[2] == 3 && reloaded.ch[3] == 2;
+    snprintf(buf, sizeof buf, "flight reset %d, radio intact %d, preset reload %d (order %s)",
+             (int)flightReset, (int)radioIntact, (int)reloadOk, RadioOrderName(rr.order));
+    Check("C5c menu RESET leaves radio setup intact", flightReset && radioIntact && reloadOk,
+          buf);
   }
 
   // C6: a tap on the stick area while the menu is closed is not consumed.

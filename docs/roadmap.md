@@ -1202,3 +1202,50 @@ Implemented and verified; tag `v0.37-photo-projection`.
   remain 16 fps / ~13 ms raster.
 - Field/Mountains overhead views sometimes add ~10-15 ms for flagged pole
   cells; FastAtan2f could be shortened or pole cells pair-sampled if needed.
+
+### v0.38 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.38-radio-presets`.
+
+**Changes**
+- `src/radio.h`: `RadioOrder` presets `AETR`, `TAER` (default), `RETA`,
+  `CUSTOM`, `RadioSetOrder`, `RadioChannelsPreset`, `RadioEditChannel`
+  (editing one channel switches to CUSTOM) and `RadioMigrateLegacyChannels`.
+  `ch[0..3]` now always mean physical transmitter channels 1..4.
+- `src/host/dsm.cpp`: removed the hard-coded TAER pre-sort; the satellite
+  decoder publishes raw channel ids unchanged in `dsm.ch[0..11]`, matching
+  S.Bus and the Radio Setup CH1..CH4 labels.
+- `src/ui/radio_page.*`: added the ORDER segment row (`< AETR >` etc.) at
+  y=25..44; axis rows moved to y=46 + row*24; bind/buttons unchanged. Tapping
+  ORDER cycles AETR -> TAER -> RETA -> CUSTOM; CH-/CH+ set CUSTOM.
+- `src/main.cpp`: new NVS key `rord` plus `m0..m3` physical channels. Legacy
+  `m0..m3` (old pre-sorted indices) migrate once through the old decoder map
+  to physical channels and the matching preset/CUSTOM, then save `rord`.
+  Default is TAER with the existing aileron/elevator invert defaults. Main
+  menu RESET no longer touches radio settings. Serial `O` cycles the preset;
+  `Q` prints order/channels/invert/trim. Boot banner is 0.38.
+- `pc/radio_test.cpp`: R1 default TAER; R2 AETR/TAER/RETA tables; R2b CUSTOM
+  transition; R2c legacy migration equals the old effective axis oracle;
+  R3-R5 after-mapping invert/trim/throttle; R6/R6b page rows and ORDER
+  segment; R7-R10 unchanged bind checks.
+- `pc/content_test.cpp` C5c: menu RESET resets flight fields only and leaves a
+  radio preset/invert/trim intact; a named preset reloads its table.
+
+**Verification**
+- `tools\\check_fast.ps1`: exit 0, all gates green.
+- `pc/radio_test.exe`: all R1-R10 pass, including R2c legacy migration and
+  R6b ORDER cycle; R1 reports `AIL 2, ELE 3, RUD 4, THR 1`.
+- `pc/content_test.exe`: C5c PASS `flight reset 1, radio intact 1, preset
+  reload 1 (order AETR)`.
+- Device (`cyd2usb`, COM5): boot banner `=== PicaSim CYD 0.38 ===`.
+  Serial `Q`: `order AETR, ch 1 2 4 3, inv 0 1 0 0, trim 0 0 0`.
+  Serial `O` cycles `TAER -> RETA -> CUSTOM -> AETR` with the matching
+  channel tables. Radio Setup page taps: selecting AIL and CH+ logged
+  `order CUSTOM, AIL: ch 2`; tapping ORDER returned `AETR` and cycled
+  `TAER`, `RETA`, `CUSTOM`, `AETR`. Menu RESET tap logged flight defaults and
+  `Q` afterwards still read `order AETR, ch 1 2 4 3, inv 0 1 0 0,
+  trim 0 0 0` (radio untouched).
+  Frame dump `pc\\device_v038_radio_aetr.png` shows `ORDER < AETR >`,
+  `AIL CH1 -8`, `ELE CH2 INV -5`, `RUD CH4 -8`, `THR CH3 -1024`: sticks
+  centred, throttle low, no pinned elevator (the pre-v0.38 bug put low
+  throttle on ELE).

@@ -22,7 +22,7 @@ typedef struct {
   bool valid;                    /* a packet arrived within the timeout */
   bool hi_res;                   /* true = 2048, false = 1024 */
   uint8_t system;                /* 0x01/0x12/0xA2/0xB2 internal remote, 0 external */
-  uint16_t ch[DSM_MAX_CHANNELS];  /* S.Bus units; 0..3 are AETR (AIL,ELE,THR,RUD) */
+  uint16_t ch[DSM_MAX_CHANNELS];  /* S.Bus units, physical transmitter channels 1.. */
   uint32_t frames;
   uint32_t errors;
   uint32_t resync; /* bytes shifted to find the packet boundary */

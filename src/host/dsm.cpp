@@ -45,13 +45,11 @@ void Parse(dsm_state* s, const uint8_t* p, bool hi) {
     if (id < DSM_MAX_CHANNELS) rawCh[id] = ToSbus(pos, hi);
   }
 
-  /* The transmitter's channel ids are 0=thr, 1=ail, 2=ele, 3=rud.  Publish
-   * AETR in 0..3 so the axis mapping and the game's defaults work. */
-  s->ch[0] = rawCh[1];
-  s->ch[1] = rawCh[2];
-  s->ch[2] = rawCh[0];
-  s->ch[3] = rawCh[3];
-  for (int i = 4; i < DSM_MAX_CHANNELS; i++) s->ch[i] = rawCh[i];
+  /* Publish the satellite's physical channels 1..4 unchanged in ch[0..3].
+   * A Spektrum satellite reports channel ids in the transmitter's own channel
+   * order; pre-sorting them as TAER put an AETR transmitter's throttle onto
+   * the elevator axis. RadioSettings::ch maps these raw channels to axes. */
+  for (int i = 0; i < DSM_MAX_CHANNELS; i++) s->ch[i] = rawCh[i];
 
   /* The system byte is only present on internal remotes.  An external remote
    * (a satellite bound through a receiver) has two fades bytes instead, so

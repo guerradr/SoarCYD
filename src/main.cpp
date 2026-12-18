@@ -290,7 +290,9 @@ static void save_settings() {
 
 // Elevator inverted and aileron inverted by default: that is what this
 // transmitter needed before the radio page existed, so the defaults leave the
-// owner's flying unchanged until they edit it.
+// owner's flying unchanged until they edit it. Order defaults to TAER (the
+// effective v0.36 behaviour for a TAER satellite transmitter); the owner can
+// select AETR once in Radio Setup or with serial O.
 RadioSettings radioDefaults() {
   RadioSettings r;
   r.inv[0] = 1;
@@ -298,21 +300,60 @@ RadioSettings radioDefaults() {
   return r;
 }
 
+static void save_radio();
+
 static void load_radio() {
-  radio = radioDefaults();
   prefs.begin("picasim", false);
+  radio = radioDefaults();
   for (int i = 0; i != 4; ++i) {
     char k[8];
-    snprintf(k, sizeof k, "m%d", i);
-    radio.ch[i] = (uint8_t)(prefs.getUChar(k, radio.ch[i]) & 3);
     snprintf(k, sizeof k, "i%d", i);
     radio.inv[i] = (uint8_t)(prefs.getUChar(k, radio.inv[i]) & 1);
     snprintf(k, sizeof k, "t%d", i);
     radio.trim[i] = (int16_t)ClampToRange((int)prefs.getShort(k, radio.trim[i]), -1024, 1024);
   }
+  const bool hasOrder = prefs.isKey("rord");
+  bool hasLegacy = false;
+  for (int i = 0; i != 4; ++i) {
+    char k[8];
+    snprintf(k, sizeof k, "m%d", i);
+    if (prefs.isKey(k)) hasLegacy = true;
+  }
+  if (hasOrder) {
+    const uint8_t ord = (uint8_t)(prefs.getUChar("rord", radio.order) % kRadioOrderCount);
+    RadioSetOrder(radio, ord);
+    if (ord == kRadioOrderCustom) {
+      for (int i = 0; i != 4; ++i) {
+        char k[8];
+        snprintf(k, sizeof k, "m%d", i);
+        radio.ch[i] = (uint8_t)(prefs.getUChar(k, radio.ch[i]) & 3);
+      }
+    }
+  } else if (hasLegacy) {
+    // Pre-v0.38 stored m0..m3 as indices into the satellite decoder's old
+    // pre-sorted array. Migrate once to physical channels, choose the matching
+    // preset (or CUSTOM) and save the new key so the old mapping is not applied
+    // twice on the next boot.
+    static const uint8_t kOldDefault[4] = {0, 1, 3, 2};
+    uint8_t legacy[4], raw[4], ord = kRadioOrderCustom;
+    for (int i = 0; i != 4; ++i) {
+      char k[8];
+      snprintf(k, sizeof k, "m%d", i);
+      legacy[i] = (uint8_t)(prefs.getUChar(k, kOldDefault[i]) & 3);
+    }
+    RadioMigrateLegacyChannels(legacy, &ord, raw);
+    radio.order = ord;
+    for (int i = 0; i != 4; ++i) radio.ch[i] = raw[i];
+    save_radio();
+    Serial.printf("[radio] migrated legacy mapping to %s (ch %u %u %u %u)\n",
+                  RadioOrderName(radio.order), (unsigned)(radio.ch[0] + 1),
+                  (unsigned)(radio.ch[1] + 1), (unsigned)(radio.ch[2] + 1),
+                  (unsigned)(radio.ch[3] + 1));
+  }
 }
 
 static void save_radio() {
+  prefs.putUChar("rord", radio.order);
   for (int i = 0; i != 4; ++i) {
     char k[8];
     snprintf(k, sizeof k, "m%d", i);
@@ -371,11 +412,9 @@ static void apply_settings(int action) {
     settings.view = 1;
     action &= ~kMenuView;
   }
-  if (action & kMenuReset) {
-    // A factory reset also restores the radio defaults this transmitter needs.
-    radio = radioDefaults();
-    save_radio();
-  }
+  // Main-menu RESET restores flight settings only. Radio setup (channel order,
+  // invert, trim and bind protocol) is owned by the Radio Setup page and must
+  // survive a RESET.
   if (action & kMenuRadio) {
     // The radio page owns the screen while it is up; close the drawer behind it.
     menu.Close();
@@ -435,9 +474,9 @@ static void touch_point(int sx, int sy, bool fresh, bool crashed) {
       if (changed) {
         save_radio();
         const int a = radioPage.Selected();
-        Serial.printf("[radio] %s: ch %u, %s, trim %d\n", kRadioAxisNames[a],
-                      (unsigned)(radio.ch[a] + 1), radio.inv[a] ? "inv" : "normal",
-                      (int)radio.trim[a]);
+        Serial.printf("[radio] order %s, %s: ch %u, %s, trim %d\n", RadioOrderName(radio.order),
+                      kRadioAxisNames[a], (unsigned)(radio.ch[a] + 1),
+                      radio.inv[a] ? "inv" : "normal", (int)radio.trim[a]);
       }
       return;
     }
@@ -767,7 +806,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.37 ===");
+  Serial.println("=== PicaSim CYD 0.38 ===");
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
@@ -888,6 +927,21 @@ void loop() {
       save_radio();
       apply_settings(kMenuNone);
       Serial.printf("[radio] ELE %s\n", radio.inv[1] ? "inverted" : "normal");
+    }
+    if (c == 'O') {
+      RadioSetOrder(radio, (uint8_t)((radio.order + 1) % kRadioOrderCount));
+      save_radio();
+      Serial.printf("[radio] order %s, ch %u %u %u %u\n", RadioOrderName(radio.order),
+                    (unsigned)(radio.ch[0] + 1), (unsigned)(radio.ch[1] + 1),
+                    (unsigned)(radio.ch[2] + 1), (unsigned)(radio.ch[3] + 1));
+    }
+    if (c == 'Q') {
+      Serial.printf("[radio] order %s, ch %u %u %u %u, inv %u %u %u %u, trim %d %d %d\n",
+                    RadioOrderName(radio.order), (unsigned)(radio.ch[0] + 1),
+                    (unsigned)(radio.ch[1] + 1), (unsigned)(radio.ch[2] + 1),
+                    (unsigned)(radio.ch[3] + 1), (unsigned)radio.inv[0], (unsigned)radio.inv[1],
+                    (unsigned)radio.inv[2], (unsigned)radio.inv[3], (int)radio.trim[0],
+                    (int)radio.trim[1], (int)radio.trim[2]);
     }
     if (c == 'X') {
       heldStick = false;

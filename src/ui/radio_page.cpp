@@ -6,11 +6,14 @@
 namespace {
 // Full-screen panel: this page is a mode of its own, unlike the settings drawer.
 const int kPanelX = 6, kPanelY = 6, kPanelW = 308, kPanelH = 228;
-const int kTitleX = 14, kTitleY = 12;
+const int kTitleX = 14, kTitleY = 8;
 
-// Row layout, left to right: label, channel, INV, live bar, value. The bar used
-// to run under the value text, which is why the numbers looked misplaced.
-const int kRowX = 12, kRowY = 34, kRowW = 296, kRowH = 24, kRowStep = 27;
+// Channel-order preset segment, between the title and the four axis rows.
+const int kOrderX = 86, kOrderY = 25, kOrderW = 222, kOrderH = 19;
+
+// Row layout, left to right: label, physical channel, INV, live bar, value. The
+// bar used to run under the value text, which is why the numbers looked misplaced.
+const int kRowX = 12, kRowY = 46, kRowW = 296, kRowH = 21, kRowStep = 24;
 const int kRowCount = 4;
 const int kAxisX = 18, kChX = 62, kInvX = 104, kBarX = 182, kBarHalf = 34, kValueRight = 304;
 
@@ -67,6 +70,10 @@ bool RadioPage::OnBind(int x, int y, int* which) {
   return false;
 }
 
+bool RadioPage::OnOrder(int x, int y) {
+  return x >= kOrderX && x < kOrderX + kOrderW && y >= kOrderY && y < kOrderY + kOrderH;
+}
+
 //==============================================================================
 bool RadioPage::Touch(int x, int y, RadioSettings* r, const int mapped[4], bool* changed) {
   *changed = false;
@@ -75,6 +82,12 @@ bool RadioPage::Touch(int x, int y, RadioSettings* r, const int mapped[4], bool*
   if (x < kPanelX || x >= kPanelX + kPanelW || y < kPanelY || y >= kPanelY + kPanelH) {
     // A running bind must not die because of a stray tap: STOP or BACK.
     if (!binding) open_ = false;
+    return true;
+  }
+
+  if (OnOrder(x, y)) {
+    RadioSetOrder(*r, (uint8_t)((r->order + 1) % kRadioOrderCount));
+    *changed = true;
     return true;
   }
 
@@ -95,11 +108,11 @@ bool RadioPage::Touch(int x, int y, RadioSettings* r, const int mapped[4], bool*
   if (OnButton(x, y, &button)) {
     switch (button) {
       case kChMinus:
-        r->ch[sel_] = (uint8_t)((r->ch[sel_] + 3) & 3);
+        RadioEditChannel(*r, sel_, (uint8_t)((r->ch[sel_] + 3) & 3));
         *changed = true;
         break;
       case kChPlus:
-        r->ch[sel_] = (uint8_t)((r->ch[sel_] + 1) & 3);
+        RadioEditChannel(*r, sel_, (uint8_t)((r->ch[sel_] + 1) & 3));
         *changed = true;
         break;
       case kInv:
@@ -120,8 +133,9 @@ bool RadioPage::Touch(int x, int y, RadioSettings* r, const int mapped[4], bool*
   }
 
   if (y >= kRowY) {
-    const int row = (y - kRowY) / kRowStep;
-    if (row >= 0 && row < kRowCount) {
+    const int rel = y - kRowY;
+    const int row = rel / kRowStep;
+    if (row >= 0 && row < kRowCount && (rel % kRowStep) < kRowH) {
       sel_ = row;
       return true;
     }
@@ -175,6 +189,13 @@ void RadioPage::Draw(Renderer& r, const RadioSettings& s, const int mapped[4],
   char trim[24];
   snprintf(trim, sizeof trim, "trim %d/%d/%d", (int)s.trim[0], (int)s.trim[1], (int)s.trim[2]);
   r.Text(kValueRight - (int)strlen(trim) * 6, kTitleY + 4, trim, kHintCol, 1);
+
+  // Channel-order preset segment: raw transmitter channels -> axes.
+  r.Text(kAxisX, kOrderY + 3, "ORDER", kLabelCol, 2);
+  r.FillRect(kOrderX, kOrderY, kOrderW, kOrderH, kRowBg);
+  char order[24];
+  snprintf(order, sizeof order, "< %s >", RadioOrderName(s.order));
+  r.Text(kOrderX + (kOrderW - (int)strlen(order) * 6 * 2) / 2, kOrderY + 3, order, kValueCol, 2);
 
   for (int i = 0; i != kRowCount; ++i) {
     const int y = kRowY + i * kRowStep;

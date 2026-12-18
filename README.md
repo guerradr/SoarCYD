@@ -59,12 +59,23 @@ Target: CYD2USB (dual-USB CYD), same board as the StickTime CYD port.
 
 Input priority: DSM2 satellite on GPIO 27, then S.Bus on GPIO 22, then touch.
 The DSM2/DSMX satellite is a 3-wire device (orange = 3.3 V, black = GND,
-grey = data) sending 16-byte packets at 115200 8N1; the decoder publishes AETR
-channels. `PPM_RX_PIN` (GPIO 27) is the shared input, as in the StickTime port.
+grey = data) sending 16-byte packets at 115200 8N1. Both receivers publish
+the transmitter's physical channels 1..4 unchanged (zero-based raw 0..3);
+`PPM_RX_PIN` (GPIO 27) is the shared input, as in the StickTime port.
 
 The S.Bus input is the same proven approach as the StickTime CYD port: the
 ESP32's UART does 100000 baud 8E2 with the line inverted in software, so the
 receiver's signal wire connects directly.
+
+Radio Setup's **ORDER** row maps physical channels 1..4 to the axes with a
+preset: **AETR** (CH1 ail, CH2 ele, CH3 thr, CH4 rud), **TAER** (default: CH1
+thr, CH2 ail, CH3 ele, CH4 rud), **RETA** (CH1 rud, CH2 ele, CH3 thr, CH4 ail)
+or **CUSTOM** (edit CH-/CH+ on an axis; the order switches to CUSTOM).
+Pre-v0.38 saved mappings are migrated once so their effective satellite
+behaviour is unchanged; the preset is saved under the NVS key `rord`. Serial
+`O` cycles the preset and `Q` prints the current order/channels/invert/trim.
+The main-menu RESET restores flight settings only; radio order, invert, trim
+and bind protocol are left alone.
 
 ### Binding a DSM2/DSMX satellite
 
@@ -83,15 +94,20 @@ never blocks the game loop.
 
 ## Controls
 
-- **DSM2/DSMX satellite** (GPIO 27, primary): AETR sticks from the bound TX.
-- **S.Bus transmitter** (GPIO 22, fallback when no satellite packets arrive): AETR sticks.
+- **DSM2/DSMX satellite** (GPIO 27, primary): physical TX channels 1..4, mapped
+  to the axes by the Radio Setup ORDER preset (default TAER; choose AETR or
+  RETA for a transmitter that uses that order).
+- **S.Bus transmitter** (GPIO 22, fallback when no satellite packets arrive):
+  physical channels 1..4, mapped by the same ORDER preset.
 - **Touch** (last resort): drag the virtual stick in the lower-left area -
   horizontal = aileron, vertical = elevator. A tap relaunches after a crash;
   crashes also auto-relaunch after 2 s.
 - **SETUP** (bottom-right button, touch): opens the settings panel - plane,
-  view, scenery, wind, turbulence, stick expo, reset to defaults, resume. The
-  flight pauses while it is open and resumes when it closes (or after 10 s idle).
-  Settings are saved to NVS and restored at boot.
+  view, scenery, wind, turbulence, stick expo, radio setup, reset flight
+  settings to defaults, resume. RESET does not touch radio setup (order,
+  invert, trim) or bind protocol. The flight pauses while it is open and
+  resumes when it closes (or after 10 s idle). Settings are saved to NVS and
+  restored at boot.
 
 | View mode (SETUP -> VIEW: Chase+PIP / Chase / Pilot) | What you see |
 | --- | --- |

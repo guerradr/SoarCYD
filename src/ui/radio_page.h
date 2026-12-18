@@ -55,6 +55,9 @@ class RadioPage {
   enum BindHit { kBindNone = 0, kBindStart, kBindProtocol };
   static bool OnBind(int x, int y, int* which);
 
+  // Channel-order preset segment (cycles AETR/TAER/RETA/CUSTOM).
+  static bool OnOrder(int x, int y);
+
   // Status text under the bind row.  Exposed so the test can assert it fits
   // the renderer's 31-character overlay limit (it clips silently otherwise).
   static void BindStatus(char* out, int n, const dsm_bind* b);
