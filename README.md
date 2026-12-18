@@ -18,6 +18,7 @@ Everything runs in the ESP32's internal memory.
 | Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, ~215 KB heap free on flight sites, 20-24 fps steady (v0.39/v0.41) |
 | HUD redesign + start screen (v0.41) | verified on the CYD: start/menu/radio frames, Meadow/MtnPhoto HUD frames, HUD delta 0.58 ms raster, Meadow pilot 8.55 ms vs 8.2 ms v0.39 |
 | Scenery detail (v0.42) | verified on the CYD: vertex colour/gully patches, smooth sky gradient, procedural clouds, 14x14 mesh, attitude glider shading; steady fps 24/24.2/24/25/24/20.8, heap >=154 KB |
+| Display push overlap (v0.43) | DMA double-buffered band push behind `PICASIM_PUSH_OVERLAP`; `K` runtime toggle; `Y` panel readback DMA==blocking; 200/200 identical frames; Meadow 26.0 vs 21.5 fps blocking; heap >=165 KB |
 | DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
 | Touch settings menu, touch stick | verified on the CYD over the same code path a finger uses |
 | Display image quality | measured only as numbers (frame dumps); needs eyes on the panel for "does it look good" |
@@ -175,6 +176,14 @@ pio run -e cyd2usb -t upload
 # release build (no serial diagnostics)
 pio run -e cyd2usb_release -t upload
 ```
+
+Display push path: `platformio.ini` enables `PICASIM_PUSH_OVERLAP`, which
+initialises TFT_eSPI's DMA engine and rasterises the next 16-row band while the
+previous one is being pushed. Serial `K` toggles DMA overlap vs the original
+blocking push at runtime, `Y` runs the band bar self-test (and compares ST7789
+panel readback between DMA and blocking), `H` pushes a known 15-band pattern
+and reports its panel-readback hash, and `I` renders 200 identical start-screen
+frames with per-frame hashes to check consecutive-frame identity.
 
 Checks used while building (all run on this PC):
 

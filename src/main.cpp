@@ -41,6 +41,7 @@ static XPT2046_Touchscreen touch(TOUCH_SPI_CS, TOUCH_IRQ);
 BandDisplay* CreateTftBandDisplay(TFT_eSPI& tft);
 void RequestFrameDump();
 bool FrameDumpPending();
+void StartFrameIdentityCheck(int frames);
 
 static Terrain terrain;
 static Renderer renderer;
@@ -56,6 +57,7 @@ static StartScreen startScreen;
 static Settings settings;
 static const char* inputName = "touch";
 static bool uiDirty = true;            // start screen needs a redraw
+static int soakFrames = 0;             // identity soak: force this many static renders
 static uint32_t lastTouchMs = 0;       // last finger/serial tap acted
 static uint32_t flightHintUntil = 0;   // boot hint deadline after FLY
 
@@ -140,6 +142,24 @@ static void configure_photo(const TerrainStyle& st) {
     photoData.el = pica_ds_photo::kPanH;
     photoData.elTop = pica_ds_photo::kElTop;
     photoData.elBottom = pica_ds_photo::kElBottom;
+    memcpy(photoPalette, photoData.palette, sizeof(photoPalette));
+    photoData.palette = photoPalette;
+    return;
+  }
+  if (st.photo == 2) {
+    // Mountains panorama also lives in flash: with the v0.43 double band
+    // buffer and DMA descriptors, copying 128 KB into RAM left Mountains at
+    // ~139 KB free heap. Direct flash sampling keeps the same pixels and
+    // matches the already-proven MtnPhoto path, freeing the whole panorama.
+    free(photoBuf);
+    photoBuf = nullptr;
+    photoBufBytes = 0;
+    photoData.cell = &pica_mountains::kCells[0][0];
+    photoData.palette = pica_mountains::kPalette;
+    photoData.az = pica_mountains::kPanW;
+    photoData.el = pica_mountains::kPanH;
+    photoData.elTop = pica_mountains::kElTop;
+    photoData.elBottom = pica_mountains::kElBottom;
     memcpy(photoPalette, photoData.palette, sizeof(photoPalette));
     photoData.palette = photoPalette;
     return;
@@ -808,6 +828,7 @@ static void queue_touch_ring(Renderer& r) {
 // clean on the panel, the display path is fine and any artifacts come from the
 // renderer; if not, the panel/SPI setup is the problem. Serial command: T.
 static void display_self_test() {
+  if (display) display->Wait();
   const uint16_t cols[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE, TFT_BLACK};
   for (int i = 0; i != 5; ++i) {
     tft.fillScreen(cols[i]);
@@ -820,23 +841,135 @@ static void display_self_test() {
 // goes through fillScreen). If the game looks garbled but these bars are clean,
 // the fault is upstream of the push; if the bars are also broken, the push or
 // the panel wiring is at fault. Serial command: Y.
+static void fill_bar_band(uint16_t* buf, const uint16_t* bars) {
+  for (int row = 0; row != BAND_HEIGHT; ++row) {
+    uint16_t* dst = buf + row * SCR_W;
+    for (int x = 0; x != SCR_W; ++x) {
+      // Eight equal bars, plus a one-pixel white line at the left edge so a
+      // horizontal shift is obvious too.
+      dst[x] = (x < 2) ? RGB565(255, 255, 255) : bars[x * 8 / SCR_W];
+    }
+  }
+}
+
+static uint32_t bar_readback_hash() {
+  delay(5);  // let the ST7789 finish latching the last band before reading GRAM
+  (void)tft.readPixel(SCR_W / 2, SCR_H / 2);  // discard the first ST7789 read transaction
+  uint32_t h = 2166136261u;
+  for (int band = 0; band != NUM_BANDS; ++band) {
+    const int y = band * BAND_HEIGHT + BAND_HEIGHT / 2;
+    for (int bar = 0; bar != 8; ++bar) {
+      const int x = bar * (SCR_W / 8) + (SCR_W / 16);
+      h = (h ^ tft.readPixel(x, y)) * 16777619u;
+    }
+  }
+  return h;
+}
+
+static void push_bars_frame(uint16_t* buf, const uint16_t* bars) {
+  if (!display) return;
+  display->Wait();
+  for (int band = NUM_BANDS - 1; band >= 0; --band) {
+    fill_bar_band(buf, bars);
+    // The test reuses one buffer, so wait after each band even with DMA overlap.
+    display->PushBand(band * BAND_HEIGHT, BAND_HEIGHT, buf);
+    display->Wait();
+  }
+}
+
 static void band_self_test() {
   static uint16_t buf[SCR_W * BAND_HEIGHT];
   const uint16_t bars[8] = {RGB565(255, 0, 0),   RGB565(0, 255, 0),  RGB565(0, 0, 255),
                             RGB565(255, 255, 255), RGB565(255, 255, 0), RGB565(0, 255, 255),
                             RGB565(255, 0, 255), RGB565(40, 40, 40)};
+  if (!display) return;
+  const bool dma = display->DmaActive();
+  push_bars_frame(buf, bars);
+  const uint32_t first = bar_readback_hash();
+  if (dma) {
+    display->SetDma(false);
+    push_bars_frame(buf, bars);
+    const uint32_t block = bar_readback_hash();
+    display->SetDma(true);
+    push_bars_frame(buf, bars);  // leave the bars on screen via the active path
+    const uint32_t again = bar_readback_hash();
+    const bool match = first == block && again == block;
+    Serial.printf("[disp] band self-test bars pushed (%s)\n",
+                  match ? "dma==blocking panel readback" : "READBACK MISMATCH");
+    Serial.printf("[disp] bar readback hash dma %08x block %08x dma2 %08x\n",
+                  (unsigned)first, (unsigned)block, (unsigned)again);
+  } else {
+    Serial.printf("[disp] band self-test bars pushed (blocking readback %08x)\n",
+                  (unsigned)first);
+  }
+}
+
+//------------------------------------------------------------------------------
+// Panel push verification: drives one known 15-band frame through the same
+// BandDisplay PushBand/Wait path the game uses (DMA overlap or blocking) and
+// reads sample pixels back from the ST7789 (TFT_MISO on GPIO 12). This proves
+// the rendered buffer actually reached the glass in the right byte order, not
+// just the serial frame-dump copy.
+static uint16_t push_check_colour(int x) {
+  const int bar = (x * 8) / SCR_W;
+  switch (bar) {
+    case 0: return RGB565(255, 0, 0);
+    case 1: return RGB565(0, 255, 0);
+    case 2: return RGB565(0, 0, 255);
+    case 3: return RGB565(255, 255, 255);
+    case 4: return RGB565(255, 255, 0);
+    case 5: return RGB565(0, 255, 255);
+    case 6: return RGB565(255, 0, 255);
+    default: return RGB565(160, 160, 160);
+  }
+}
+
+static void push_readback_check() {
+  if (display) display->Wait();
+  uint16_t* bufs[2] = {(uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT),
+                       (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT)};
+  if (!bufs[0] || !bufs[1]) {
+    free(bufs[0]);
+    free(bufs[1]);
+    Serial.println("[disp] push check: no memory");
+    return;
+  }
+  int slot = 0;
   for (int band = NUM_BANDS - 1; band >= 0; --band) {
+    uint16_t* buf = bufs[slot];
+    slot ^= 1;
+    const int y0 = band * BAND_HEIGHT;
     for (int row = 0; row != BAND_HEIGHT; ++row) {
       uint16_t* dst = buf + row * SCR_W;
+      const int y = y0 + row;
       for (int x = 0; x != SCR_W; ++x) {
-        // Eight equal bars, plus a one-pixel white line at the left edge so a
-        // horizontal shift is obvious too.
-        dst[x] = (x < 2) ? RGB565(255, 255, 255) : bars[x * 8 / SCR_W];
+        uint16_t c = push_check_colour(x);
+        // Vary the lower two bits per row band so a stale/duplicated band
+        // cannot pass the sample check.
+        if (((x >> 3) + (y >> 4)) & 1) c = ScaleColour(c, 0.75f);
+        dst[x] = c;
       }
     }
-    display->PushBand(band * BAND_HEIGHT, BAND_HEIGHT, buf);
+    if (display) display->PushBand(y0, BAND_HEIGHT, buf);
   }
-  Serial.println("[disp] band self-test bars pushed");
+  if (display) display->Wait();
+  delay(5);
+  (void)tft.readPixel(SCR_W / 2, SCR_H / 2);  // discard the first ST7789 read transaction
+  // TFT_eSPI's generic readPixel reads 3 RGB bytes; the ST7789 returns its
+  // 16-bit GRAM in a shifted form, so compare this raw hash between DMA and
+  // blocking mode (and across repeats) instead of against RGB565 directly.
+  uint32_t rawHash = 2166136261u;
+  for (int band = 0; band != NUM_BANDS; ++band) {
+    const int y = band * BAND_HEIGHT + BAND_HEIGHT / 2;
+    for (int bar = 0; bar != 8; ++bar) {
+      const int x = bar * (SCR_W / 8) + (SCR_W / 16);
+      rawHash = (rawHash ^ tft.readPixel(x, y)) * 16777619u;
+    }
+  }
+  Serial.printf("[disp] push check raw-hash %08x (%s)\n", (unsigned)rawHash,
+                display && display->DmaActive() ? "dma-overlap" : "blocking");
+  free(bufs[0]);
+  free(bufs[1]);
 }
 
 //------------------------------------------------------------------------------
@@ -874,10 +1007,16 @@ void setup() {
   tft.setRotation(1);
   tft.invertDisplay(false);
   // TFT_eSPI swaps the bytes of pushed pixels itself (the v0.18 behaviour that
-  // was confirmed on this panel). The v0.19 experiment of swapping in RAM and
-  // pushing with DMA verified perfectly in the serial dumps but garbled the
-  // panel, so it is reverted.
+  // was confirmed on this panel). v0.43's DMA overlap keeps that proven byte
+  // order: initDMA() must be called (v0.19 forgot it), and the display class
+  // holds CS low with startWrite() across the asynchronous transfer.
   tft.setSwapBytes(true);
+#ifdef PICASIM_PUSH_OVERLAP
+  const bool dmaOk = tft.initDMA();
+  Serial.printf("[disp] initDMA %s\n", dmaOk ? "ok" : "unavailable");
+#else
+  Serial.println("[disp] push overlap not compiled");
+#endif
 
   touchSpi.begin(TOUCH_SPI_SCLK, TOUCH_SPI_MISO, TOUCH_SPI_MOSI, TOUCH_SPI_CS);
   touch.begin(touchSpi);
@@ -891,6 +1030,7 @@ void setup() {
   Serial.printf("[mem] pip buffer %s (%u bytes), heap %u\n", pipBuf ? "ok" : "FAILED",
                 (unsigned)(sizeof(uint16_t) * PIP_W * PIP_H), ESP.getFreeHeap());
   display = CreateTftBandDisplay(tft);
+  Serial.printf("[disp] push %s\n", display->DmaActive() ? "dma-overlap" : "blocking");
   load_settings();
   load_radio();
   terrain.SetStyle(settings.scenery);
@@ -1016,6 +1156,22 @@ void loop() {
       menu.ScrollBy(1);
       Serial.printf("[menu] scroll %d\n", menu.Scroll());
     }
+    if (c == 'H') push_readback_check();
+    if (c == 'I') {  // 200-frame static identity soak (start screen open)
+      if (startScreen.IsOpen()) {
+        soakFrames = 200;
+        uiDirty = true;
+        StartFrameIdentityCheck(200);
+        Serial.println("[soak] 200 identical frames started");
+      } else {
+        Serial.println("[soak] needs start screen");
+      }
+    }
+    if (c == 'K' && display) {  // runtime push-path toggle for A/B checks
+      const bool next = !display->DmaActive();
+      display->SetDma(next);
+      Serial.printf("[disp] push %s\n", display->DmaActive() ? "dma-overlap" : "blocking");
+    }
     if (c == 'X') {
       heldStick = false;
       Serial.printf("[touch] released\n");
@@ -1080,7 +1236,9 @@ void loop() {
     Serial.println("[menu] closed after idle");
   }
   // The start screen pauses the flight and is only redrawn on input (or for a
-  // serial frame dump); between inputs the panel keeps its last frame.
+  // serial frame dump); between inputs the panel keeps its last frame. The
+  // identity soak forces a fixed number of otherwise-identical static frames.
+  if (startScreen.IsOpen() && soakFrames > 0) uiDirty = true;
   const bool needRender = !startScreen.IsOpen() || uiDirty || FrameDumpPending() || bindDirty ||
                           DsmBindActive(&bindWiz);
   if (!needRender) {
@@ -1216,6 +1374,7 @@ void loop() {
   renderer.Flush();
   bindDirty = false;
   uiDirty = false;
+  if (soakFrames > 0) --soakFrames;
   const uint32_t tEnd = micros();
   buildUs += tFlush - tBuild;
   flushUs += tEnd - tFlush;

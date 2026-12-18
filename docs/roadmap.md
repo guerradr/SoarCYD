@@ -1559,3 +1559,78 @@ relaunch, skip 2.2 s launch transient, collect 4.0 s `[sim]` lines.
   `device_v042_final_{meadow,alpine,coast,field,mountains,mtnphoto,meadow_pilot}.png`.
   Gully/patch colour is visible in Meadow/Alpine/Coast chase frames, clouds in
   the top sky strip, and the photo sites are untouched.
+
+### v0.43 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.43-push-overlap`.
+
+**Changes**
+- `platformio.ini`: adds `-D PICASIM_PUSH_OVERLAP` (both dev and release
+  environments inherit it).
+- `src/render/display.h`: `BandDisplay::Wait()` now completes any async
+  transfer and releases the bus; added `SetDma(bool)` / `DmaActive()` runtime
+  controls (default no-op/blocking for PC/test displays).
+- `src/host/display_tft.cpp`: `TftBandDisplay` DMA path calls
+  `tft_.pushImageDMA()` with CS held low via `startWrite()`, and `Wait()` calls
+  `endWrite()` to wait for DMA completion and release SPI. TFT_eSPI's own
+  byte swap (`setSwapBytes(true)`) is kept; the library swaps the band buffer
+  in place before queueing DMA, so serial frame-dump capture (which runs before
+  push) still sees logical pixels. If DMA is off/unavailable the original
+  blocking `pushImage()` path is used. The v0.19 failure was traced to never
+  calling `initDMA()` (so `pushImageDMA` returned without sending anything);
+  v0.43 calls `tft.initDMA()` in setup and logs `[disp] initDMA ok`.
+  Frame identity soak hooks (`StartFrameIdentityCheck`) hash every arrived band
+  and compare frames while logging each frame over serial.
+- `src/main.cpp`: setup calls `tft.initDMA()`, logs push mode, `K` toggles
+  runtime overlap, `Y` self-test now pushes the bars in DMA mode, blocking mode
+  and DMA again and compares ST7789 panel-readback hashes, `H` pushes a known
+  15-band pattern and reports a raw panel-readback hash, `I` forces 200
+  identical start-screen renders with per-frame hashes. ST7789 `readPixel`
+  needs a discarded first transaction (and a 5 ms settle after DMA) before
+  readback is stable; the raw hash is compared across modes because TFT_eSPI's
+  generic 3-byte read does not decode ST7789's 16-bit GRAM directly.
+  `configure_photo()` now samples the Mountains panorama directly from flash
+  (same approach as MtnPhoto), recovering ~128 KB heap on that site; it costs
+  ~1.9 ms raster there but keeps the site above its fps floor with heap
+  >165 KB instead of ~139 KB.
+- `src/render/renderer.cpp`: two colour band buffers + one depth buffer (30 KB
+  heap vs 20 KB) let band N+1 rasterise while band N is pushed; single-buffer
+  fallback still serialises via `Wait()`. `Flush()` waits for the final band
+  before returning because the next frame's PIP pass reuses the colour buffers.
+  Replaced the per-column skyline projection `atanf`/`tanf` and cloud trig with
+  the existing `fastmath::Atan2/Sin/Cos` helpers; this removed a ~12 ms/frame
+  instruction-cache/libm cliff in the pre-band setup (the earlier libm path
+  varied wildly with code layout) and made `rasterUs` include pre-band setup.
+
+**Verification (device COM5, final 0.43 build)**
+- Boot banner: `=== PicaSim CYD 0.43 ===`, `[disp] initDMA ok`,
+  `[disp] push dma-overlap`.
+- Start screen frame dump DMA vs blocking: **0 byte differences**
+  (`pc\\device_v043_dma_start.png` vs `pc\\device_v043_block_start.png`).
+- 200 consecutive identical frames via `I`: **200/200, mismatches 0**, frame
+  hash `454a0643`, with per-frame `[disp] identity ...` lines interleaved over
+  serial throughout the soak.
+- `Y` panel self-test: `[disp] band self-test bars pushed (dma==blocking panel
+  readback)`, hashes `fa73e20e` DMA / `fa73e20e` blocking / `fa73e20e` second
+  DMA. In blocking mode alone: `blocking readback fa73e20e`.
+- `H` known-pattern panel check: raw-hash `34821541` in both `dma-overlap` and
+  `blocking` modes.
+- Final steady table (Pilot view, reset defaults, each site relaunch, skip the
+  2.2 s launch transient, collect 4 s):
+
+  | Site | fps | floor | raster ms | build ms | flush ms | push ms | pip ms | heap free |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | Meadow | 26.0 | 23 | 9.25 | 11.43 | 22.02 | 12.70 | 2.00 | 198792 |
+  | Alpine | 26.0 | 24 | 8.93 | 11.60 | 21.85 | 12.80 | 1.95 | 198748 |
+  | Coast | 25.8 | 23 | 9.57 | 11.40 | 22.27 | 12.60 | 2.00 | 198748 |
+  | Field | 32.5 | 24 | 9.78 | 5.33 | 21.05 | 11.18 | 1.95 | 165964 |
+  | Mountains | 25.8 | 22 | 11.72 | 12.05 | 21.77 | 9.95 | 2.08 | 198748 |
+  | MtnPhoto | 29.5 | 20 | 14.95 | 7.80 | 22.42 | 7.35 | 1.90 | 198748 |
+
+- A/B runtime toggle (`K`) on the same Meadow Pilot flight (relaunch, skip
+  2.2 s, 4 s average):
+  - DMA overlap: fps **26.0**, flush **22.0 ms** (raster 9.2 + push 12.7).
+  - Blocking: fps **21.5**, flush **29.6 ms** (raster 9.1 + push 20.4).
+  - Overlap saves ~7.6 ms/frame (+4.5 fps, +21%) versus the proven blocking path.
+- `tools\\check_fast.ps1`: exit 0, all existing gates green; RAM 37.8%, Flash
+  33.8%. Final frame dump `pc\\device_v043_final_meadow.png`.

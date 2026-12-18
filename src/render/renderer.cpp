@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../sim/fast_math.h"
 #include "font5x7.h"
 
 #if defined(ARDUINO)
@@ -788,28 +789,35 @@ uint16_t Renderer::BackdropColourAtDirection(const Vec3& rel) const {
 
 //==============================================================================
 void Renderer::Flush() {
-  // One band buffer serves both targets: a screen band is SCR_W * BAND_HEIGHT
-  // words and an offscreen target may not exceed that (asserted by callers).
-  // Allocated once from the heap: .bss is the scarce resource on this board and
-  // these are 10 KB each.
-  static uint16_t* colourBuf = nullptr;
+  // One depth buffer plus two colour band buffers: the second colour buffer
+  // lets band N+1 rasterise while band N is still being pushed asynchronously
+  // (DMA overlap, v0.43). Each band is SCR_W * BAND_HEIGHT words = 10 KB and
+  // is allocated once from the heap (.bss is the scarce resource); if only one
+  // colour buffer can be allocated the flush falls back to serialised bands.
+  static uint16_t* colourBufs[2] = {nullptr, nullptr};
   static uint16_t* depthBuf = nullptr;
-  if (!colourBuf) {
-    colourBuf = (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT);
+  static int colourBufCount = 0;
+  if (!colourBufs[0]) {
+    colourBufs[0] = (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT);
+    colourBufs[1] = (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT);
     depthBuf = (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT);
-    if (!colourBuf || !depthBuf) return;  // no memory: skip the frame
+    if (!colourBufs[0] || !depthBuf) {
+      free(colourBufs[0]);
+      free(colourBufs[1]);
+      free(depthBuf);
+      colourBufs[0] = colourBufs[1] = depthBuf = nullptr;
+      return;  // no memory: skip the frame
+    }
+    colourBufCount = colourBufs[1] ? 2 : 1;
   }
   rasterUs_ = pushUs_ = 0;
   passed_ = rejected_ = 0;
+  const uint32_t tPre = FlushNowUs();
 
   // Near-to-far ordering. With a depth buffer the result is identical, but the
   // depth test then rejects occluded pixels before their colour is computed,
   // which is where the per-pixel cost goes when a slope covers the screen.
-  {
-    const uint32_t t0 = FlushNowUs();
-    SortNearFirst();
-    rasterUs_ += FlushNowUs() - t0;
-  }
+  SortNearFirst();
 
   // Depth-only occluders only matter where a colour triangle can be drawn.
   // Their rasterisation is clipped to the colour geometry's screen bounding
@@ -997,8 +1005,9 @@ void Renderer::Flush() {
     for (int x = 0; x != w_; ++x) {
       // Screen +x is the camera's right (forward x up), which is a SMALLER
       // world azimuth. Subtract the exact projected angle; the old plus sign
-      // panned the skyline backwards.
-      const float dth = atanf(((float)x + 0.5f - cx) / focal);
+      // panned the skyline backwards. Fast math avoids the libm atanf/tanf /
+      // instruction-cache cliff per column (measured ~12 ms/frame on device).
+      const float dth = fastmath::Atan2((float)x + 0.5f - cx, focal);
       float th = yaw - dth;
       while (th > 3.14159265f) th -= 6.2831853f;
       while (th < -3.14159265f) th += 6.2831853f;
@@ -1006,7 +1015,10 @@ void Renderer::Flush() {
       if (idx < 0) idx = 0;
       if (idx >= skylineN_) idx = skylineN_ - 1;
       const float e = skyline_[idx] * 0.001f;
-      float yy = h_ * 0.5f - focal * tanf(e - pitch);
+      const float ang = e - pitch;
+      const float cs = fastmath::Cos(ang);
+      const float tt = fabsf(cs) > 0.05f ? fastmath::Sin(ang) / cs : 0.0f;
+      float yy = h_ * 0.5f - focal * tt;
       int row = (int)yy;
       if (row < 0) row = 0;
       if (row > h_ - 1) row = h_ - 1;
@@ -1025,19 +1037,20 @@ void Renderer::Flush() {
   if (useSky && !photoOk) {
     for (int ci = 0; ci != 10; ++ci) {
       const float az = -3.14159265f + (ci + 0.5f) * 0.62831853f +
-                       0.22f * sinf((float)ci * 2.3f + 0.4f);
+                       0.22f * fastmath::Sin((float)ci * 2.3f + 0.4f);
       // Half the clouds sit low near the horizon (visible in the chase view),
       // half higher up (visible in the pilot view looking up at the model).
       const bool high = (ci & 1) != 0;
-      const float el = high ? 0.30f + 0.10f * (0.5f + 0.5f * sinf((float)ci * 1.7f + 0.9f))
-                            : 0.115f + 0.045f * (0.5f + 0.5f * sinf((float)ci * 1.7f + 0.9f));
+      const float el =
+          high ? 0.30f + 0.10f * (0.5f + 0.5f * fastmath::Sin((float)ci * 1.7f + 0.9f))
+               : 0.115f + 0.045f * (0.5f + 0.5f * fastmath::Sin((float)ci * 1.7f + 0.9f));
       const float crx = (high ? 0.155f : 0.125f) +
-                        0.035f * (0.5f + 0.5f * cosf((float)ci * 1.3f + 0.2f));
+                        0.035f * (0.5f + 0.5f * fastmath::Cos((float)ci * 1.3f + 0.2f));
       const float cry = (high ? 0.045f : 0.030f) +
-                        0.014f * (0.5f + 0.5f * sinf((float)ci * 0.9f + 1.2f));
+                        0.014f * (0.5f + 0.5f * fastmath::Sin((float)ci * 0.9f + 1.2f));
       if (!high && fabsf(az - 0.174f) < crx + 0.10f && fabsf(el - 0.122f) < 0.09f) continue;
-      const float ce = cosf(el), se = sinf(el);
-      const Vec3 dir(cosf(az) * ce, sinf(az) * ce, se);
+      const float ce = fastmath::Cos(el), se = fastmath::Sin(el);
+      const Vec3 dir(fastmath::Cos(az) * ce, fastmath::Sin(az) * ce, se);
       const float vx = dir.x * cam_.view.r0.x + dir.y * cam_.view.r0.y + dir.z * cam_.view.r0.z;
       const float vy = dir.x * cam_.view.r1.x + dir.y * cam_.view.r1.y + dir.z * cam_.view.r1.z;
       const float vz = dir.x * cam_.view.r2.x + dir.y * cam_.view.r2.y + dir.z * cam_.view.r2.z;
@@ -1053,9 +1066,12 @@ void Renderer::Flush() {
     }
   }
 
+  rasterUs_ += FlushNowUs() - tPre;  // sort + per-frame backdrop/cloud setup
+  int colourSlot = 0;
   for (int band = numBands - 1; band >= 0; --band) {
     const int bandY = band * bandH_;
-    uint16_t* colour = colourBuf;
+    uint16_t* colour = colourBufs[colourSlot];
+    if (colourBufCount == 2) colourSlot ^= 1;
     const uint32_t tRaster = FlushNowUs();
 
     for (int row = 0; row != bandH_; ++row) {
@@ -1291,8 +1307,16 @@ void Renderer::Flush() {
     if (out_) {
       memcpy(out_ + (size_t)bandY * w_, colour, (size_t)w_ * bandH_ * sizeof(uint16_t));
     } else if (display_) {
+      if (colourBufCount == 1) display_->Wait();  // single buffer: finish before reuse
       display_->PushBand(bandY, bandH_, colour);
     }
     pushUs_ += FlushNowUs() - tPush;
+  }
+  // Complete the final band before returning: the next frame starts with an
+  // offscreen attitude-window pass that would reuse the same colour buffers.
+  if (!out_ && display_) {
+    const uint32_t tWait = FlushNowUs();
+    display_->Wait();
+    pushUs_ += FlushNowUs() - tWait;
   }
 }
