@@ -87,6 +87,9 @@ class Glider {
   float Speed() const { return body_.vel.Length(); }
   float Altitude() const { return body_.pos.z; }
   bool Crashed() const { return crashed_; }
+  // Resting on the ground after a soft contact (a landing, not a crash). The
+  // plane can still be steered and, with an engine, take off again.
+  bool OnGround() const { return grounded_; }
   // Powered-propeller state (zero for unpowered gliders).
   float EngineOmega() const { return engineOmega_; }
   float EngineRpm() const { return engineOmega_ * 9.5492966f; }
@@ -97,6 +100,7 @@ class Glider {
  private:
   void ApplyPanelForces(float dt, const World& world, float airDensity, int i);
   void ApplyEngine(float dt, const World& world, float airDensity);
+  void ComputeExtents();
   const GliderDef* def_ = nullptr;
   RigidBody body_;
   PanelState panels_[32];
@@ -105,6 +109,9 @@ class Glider {
   float elevatorScale_ = 1.0f;
   float elevatorTrim_ = 0.0f;
   bool crashed_ = false;
+  bool grounded_ = false;
+  // Airframe extents from the panels, for the ground contact points.
+  float halfSpan_ = 0.5f, noseLen_ = 0.3f, tailLen_ = 0.5f;
   float engineOmega_ = 0.0f;
   float engineAngle_ = 0.0f;
   float engineThrottle_ = 0.0f;

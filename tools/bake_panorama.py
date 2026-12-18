@@ -7,7 +7,12 @@ heightfield, raycasts it from the panorama camera and writes the result as an
 RGB565 image indexed by azimuth and elevation - a photograph of the valley and
 the peaks, which is what the device then samples per pixel.
 
-Usage: python tools/bake_panorama.py [--w 1024] [--h 160] [--preview out.png]
+The strip covers +35 to -45 degrees by default: down to -8 (the old range) the
+rows below it used to clamp to the bottom row, which smeared the horizon colour
+vertically down the screen when looking down the hill.
+
+Usage: python tools/bake_panorama.py [--w 1024] [--h 320] [--el-top 35]
+       [--el-bottom -45] [--out ...] [--ns pica_mountains] [--preview out.png]
 """
 import argparse
 import math
@@ -17,7 +22,6 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "vendor", "picasim", "data", "SystemData", "Panoramas", "Mountains")
-OUT = os.path.join(ROOT, "src", "data", "mountains_panorama.h")
 
 # From Panorama.xml.
 NX = 513
@@ -28,12 +32,15 @@ CAM_X = 920.0
 CAM_Y = 2100.0
 CAM_Z = 122.73
 
-EL_TOP = math.radians(35.0)
-EL_BOTTOM = math.radians(-8.0)
+# Lighting.xml: lightBearing 240, lightElevation 70. PicaSim offsets the bearing
+# by -90 for a panorama skybox (Environment.cpp), so the light the photograph was
+# taken under comes from 150 degrees.
+LIGHT_BEARING_DEG = 150.0
+LIGHT_ELEVATION_DEG = 70.0
 
 
-def load_heights():
-    raw = np.fromfile(os.path.join(SRC, "heightmap.raw"), dtype="<u2")
+def load_heights(src=SRC):
+    raw = np.fromfile(os.path.join(src, "heightmap.raw"), dtype="<u2")
     if raw.size != NX * NX:
         raise SystemExit("unexpected heightmap size %d" % raw.size)
     h = MIN_Z + raw.astype(np.float64) / 65535.0 * (MAX_Z - MIN_Z)
@@ -55,35 +62,38 @@ def sample_bilinear(h, xs, ys):
     return (a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy)
 
 
-def rgb(r, g, b):
-    return (int(r) << 11) | (int(g) << 5) | int(b)
+def mix(a, b, t):
+    t = min(1.0, max(0.0, t))
+    return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
-def terrain_colour(height, shade, dist):
-    """Height ramp (field, forest, rock, snow), lit, then hazed with distance."""
-    if height < 20.0:
-        c = (96.0, 128.0, 78.0)
-    elif height < 45.0:
-        t = (height - 20.0) / 25.0
-        c = (96.0 + (74.0 - 96.0) * t, 128.0 + (112.0 - 128.0) * t, 78.0 + (70.0 - 78.0) * t)
-    elif height < 95.0:
-        t = (height - 45.0) / 50.0
-        c = (74.0 + (118.0 - 74.0) * t, 112.0 + (116.0 - 112.0) * t, 70.0 + (108.0 - 70.0) * t)
-    elif height < 125.0:
-        t = (height - 95.0) / 30.0
-        c = (118.0 + (150.0 - 118.0) * t, 116.0 + (150.0 - 116.0) * t, 108.0 + (150.0 - 108.0) * t)
+def terrain_colour(height, shade, dist, slope):
+    """Alpine ramp (meadow, forest, rock, snow), rock on steep faces, lit and
+    hazed with distance."""
+    if height < 35.0:
+        c = mix((104.0, 138.0, 78.0), (66.0, 108.0, 56.0), height / 35.0)
+    elif height < 112.0:
+        c = mix((66.0, 108.0, 56.0), (58.0, 86.0, 52.0), (height - 35.0) / 77.0)
+    elif height < 128.0:
+        c = mix((58.0, 86.0, 52.0), (118.0, 114.0, 108.0), (height - 112.0) / 16.0)
+    elif height < 138.0:
+        c = mix((118.0, 114.0, 108.0), (196.0, 196.0, 196.0), (height - 128.0) / 10.0)
     else:
-        t = min(1.0, (height - 125.0) / 12.0)
-        c = (150.0 + (236.0 - 150.0) * t, 150.0 + (240.0 - 150.0) * t,
-             150.0 + (246.0 - 150.0) * t)
+        c = mix((196.0, 196.0, 196.0), (248.0, 250.0, 255.0), min(1.0, (height - 138.0) / 6.0))
+    # Steep ground loses soil and trees: bare rock.
+    rock = min(1.0, max(0.0, (slope - 0.5) / 0.6))
+    c = mix(c, (112.0, 106.0, 100.0), rock * 0.75)
+    # Snow: only high ground, and it does not hold on the steepest faces.
+    if height > 126.0:
+        snow = min(1.0, (height - 126.0) / 14.0) * (1.0 - 0.7 * rock)
+        c = mix(c, (248.0, 250.0, 255.0), snow)
     r = min(255.0, c[0] * shade)
     g = min(255.0, c[1] * shade)
     b = min(255.0, c[2] * shade)
-    # Haze: distant ground washes out toward the sky colour.
-    haze = 1.0 - math.exp(-dist / 1400.0)
-    haze *= 0.85
-    r = r + (205.0 - r) * haze
-    g = g + (218.0 - g) * haze
+    # Haze: distant ground washes out toward the horizon colour.
+    haze = (1.0 - math.exp(-dist / 2200.0)) * 0.65
+    r = r + (196.0 - r) * haze
+    g = g + (214.0 - g) * haze
     b = b + (238.0 - b) * haze
     return (r, g, b)
 
@@ -92,32 +102,38 @@ def sky_colour(el):
     """Clear sky, deep blue overhead fading to haze at the horizon."""
     t = min(1.0, max(0.0, el / 0.55))
     t = t * t  # the horizon band is narrow
-    r = 208.0 + (62.0 - 208.0) * t
-    g = 221.0 + (116.0 - 221.0) * t
-    b = 242.0 + (190.0 - 242.0) * t
+    r = 208.0 + (58.0 - 208.0) * t
+    g = 221.0 + (110.0 - 221.0) * t
+    b = 242.0 + (188.0 - 242.0) * t
     return (r, g, b)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--w", type=int, default=1024, help="azimuth bins over a full turn")
-    ap.add_argument("--h", type=int, default=160, help="elevation rows")
+    ap.add_argument("--h", type=int, default=320, help="elevation rows")
+    ap.add_argument("--el-top", type=float, default=35.0, help="degrees")
+    ap.add_argument("--el-bottom", type=float, default=-45.0, help="degrees")
+    ap.add_argument("--out", default=os.path.join(ROOT, "src", "data", "mountains_panorama.h"))
+    ap.add_argument("--ns", default="pica_mountains")
     ap.add_argument("--preview", default="")
     args = ap.parse_args()
+
+    el_top = math.radians(args.el_top)
+    el_bottom = math.radians(args.el_bottom)
 
     h = load_heights()
     W, H = args.w, args.h
 
     # Ray steps: fine near the camera (the near ridge), coarse for the far peaks.
-    steps = list(np.arange(4.0, 400.0, 3.0)) + list(
-        np.geomspace(400.0, 2600.0, 90))
-    steps = np.array(steps)
+    steps = np.array(list(np.arange(4.0, 400.0, 3.0)) + list(np.geomspace(400.0, 2600.0, 90)))
 
-    rows_el = EL_TOP + (EL_BOTTOM - EL_TOP) * (np.arange(H) + 0.5) / H
+    rows_el = el_top + (el_bottom - el_top) * (np.arange(H) + 0.5) / H
     img = np.zeros((H, W, 3), dtype=np.float64)
 
-    # Light: the same direction the CYD renderer uses for the hill mesh.
-    light = np.array([0.5, -0.3, 0.8])
+    lb = math.radians(LIGHT_BEARING_DEG)
+    le = math.radians(LIGHT_ELEVATION_DEG)
+    light = np.array([math.cos(lb) * math.cos(le), math.sin(lb) * math.cos(le), math.sin(le)])
     light /= np.linalg.norm(light)
 
     for a in range(W):
@@ -136,6 +152,7 @@ def main():
         nx, ny, nz = nl[0] / nn, nl[1] / nn, nl[2] / nn
         lambert = nx * light[0] + ny * light[1] + nz * light[2]
         shade = np.clip(0.62 + 0.55 * np.maximum(0.0, lambert), 0.5, 1.25)
+        slope = np.sqrt(hx * hx + hy * hy)
 
         el = np.arctan2(hs - CAM_Z, steps)
         # Visible surface at a given elevation: the *nearest* point along the ray
@@ -147,23 +164,19 @@ def main():
         for y in range(H):
             e = rows_el[y]
             if not any_hit[y]:
-                img[y, a] = sky_colour(e)
+                # Below the horizon with no terrain caught: the valley floor in
+                # haze, never sky-blue ground.
+                img[y, a] = sky_colour(e) if e >= 0.0 else (96.0, 122.0, 92.0)
                 continue
             i = idx[y]
-            img[y, a] = terrain_colour(hs[i], shade[i], steps[i])
+            img[y, a] = terrain_colour(hs[i], shade[i], steps[i], slope[i])
 
-    # Sky above everything else, computed per row once.
-    for y in range(H):
-        row = img[y]
-        unset = np.all(np.abs(row - sky_colour(rows_el[y])) < 1e-6, axis=1)
-        # rows fully out of terrain keep the sky colour already written
-    # Fill any pixel that never got a hit (e.g. beyond the heightfield edge).
     # Quantise to 256 colours: the fill then costs one byte per pixel instead of
     # two. Measured on the device, the 16-bit texture was 10 ms a frame slower
     # than the same coverage from an index table, so the index table wins.
     from PIL import Image
-    img = np.clip(img, 0, 255).astype(np.uint8)
-    pil = Image.fromarray(img, "RGB")
+    img8 = np.clip(img, 0, 255).astype(np.uint8)
+    pil = Image.fromarray(img8, "RGB")
     pal_img = pil.convert("P", palette=Image.ADAPTIVE, colors=256)
     idx = np.asarray(pal_img, dtype=np.uint8)
     pal = np.array(pal_img.getpalette()[:768], dtype=np.uint8).reshape(256, 3)
@@ -171,24 +184,21 @@ def main():
             ((pal[:, 1].astype(np.uint16) >> 2) << 5) | \
             (pal[:, 2].astype(np.uint16) >> 3)
     if args.preview:
-        try:
-            from PIL import Image
-            Image.fromarray(img, "RGB").save(args.preview)
-            print("preview", args.preview)
-        except ImportError:
-            print("no PIL, no preview")
+        Image.fromarray(img8, "RGB").save(args.preview)
+        print("preview", args.preview)
 
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="ascii") as f:
+    guard = "PICASIM_" + os.path.splitext(os.path.basename(args.out))[0].upper() + "_H"
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    with open(args.out, "w", encoding="ascii") as f:
         f.write("// Generated by tools/bake_panorama.py from PicaSim's Mountains\n")
         f.write("// panorama heightfield (SystemData/Panoramas/Mountains). Do not edit.\n")
-        f.write("#ifndef PICASIM_MOUNTAINS_PANORAMA_H\n#define PICASIM_MOUNTAINS_PANORAMA_H\n\n")
+        f.write("#ifndef %s\n#define %s\n\n" % (guard, guard))
         f.write("#include <stdint.h>\n\n")
-        f.write("namespace pica_mountains {\n")
+        f.write("namespace %s {\n" % args.ns)
         f.write("static const int kPanW = %d;  // azimuth bins over a full turn\n" % W)
         f.write("static const int kPanH = %d;  // elevation rows, top to bottom\n" % H)
-        f.write("static constexpr float kElTop = %.6ff;\n" % EL_TOP)
-        f.write("static constexpr float kElBottom = %.6ff;\n" % EL_BOTTOM)
+        f.write("static constexpr float kElTop = %.6ff;\n" % el_top)
+        f.write("static constexpr float kElBottom = %.6ff;\n" % el_bottom)
         f.write("static const uint16_t kPalette[256] = {")
         for i, v in enumerate(pal16):
             f.write(("\n  " if i % 8 == 0 else " ") + "0x%04X," % v)
@@ -196,8 +206,8 @@ def main():
         f.write("static const uint8_t kCells[kPanH][kPanW] = {\n")
         for y in range(H):
             f.write("  {" + ",".join("%3d" % v for v in idx[y]) + "},\n")
-        f.write("};\n}  // namespace pica_mountains\n\n#endif\n")
-    print("wrote", OUT, os.path.getsize(OUT), "bytes, %dx%d" % (W, H))
+        f.write("};\n}  // namespace %s\n\n#endif\n" % args.ns)
+    print("wrote", args.out, os.path.getsize(args.out), "bytes, %dx%d" % (W, H))
 
 
 if __name__ == "__main__":

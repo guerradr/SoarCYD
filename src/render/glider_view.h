@@ -12,6 +12,9 @@ void DrawGlider(Renderer& r, const Glider& g, const struct MeshView& mesh,
 // Bounding radius of the airframe, used by the auto zoom and the attitude window
 // (PicaSim: AeroplaneGraphics::GetRenderBoundingRadius).
 float GliderRadius(const Glider& g);
+// Wing span of the airframe, metres. The lens trigger uses the projected span
+// (what the eye actually resolves) rather than the bounding radius.
+float GliderSpan(const Glider& g);
 // A dark patch on the ground under the glider: a distance cue.
 void DrawGliderShadow(Renderer& r, const Glider& g, const Terrain& terrain);
 // Terrain-following shadow footprint: out[0] is the centre, out[1..N] the ring

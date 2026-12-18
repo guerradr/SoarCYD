@@ -130,6 +130,12 @@ float GliderRadius(const Glider& g) {
   return 0.5f * sqrtf(len * len + span * span);
 }
 
+// Wing span of the airframe: the width the projected-size test measures.
+float GliderSpan(const Glider& g) {
+  const Extents e = Airframe(g);
+  return e.maxY - e.minY;
+}
+
 // A dark patch on the ground under the glider: a height cue. It is sampled on
 // the terrain surface around an ellipse aligned with the wing span, so on a
 // slope it follows the contours instead of floating as a flat tile. Skipped on

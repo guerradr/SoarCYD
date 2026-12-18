@@ -1,6 +1,9 @@
 #include "flight.h"
 
 #include <math.h>
+#ifdef PICASIM_CONTACT_DEBUG
+#include <stdio.h>
+#endif
 
 #include "fast_math.h"
 #include "../terrain.h"
@@ -252,6 +255,22 @@ void RigidBody::Step(float dt) {
 }
 
 //==============================================================================
+// Airframe extents used by the ground contact points: the outer wing tip of
+// the widest panel and the nose/tail reach. Cached at Init/Relaunch, so the
+// per-step contact test is a handful of multiplies.
+void Glider::ComputeExtents() {
+  halfSpan_ = 0.5f;
+  noseLen_ = 0.3f;
+  tailLen_ = 0.5f;
+  for (int i = 0; i != def_->numPanels; ++i) {
+    const GPanelDef& p = def_->panels[i];
+    halfSpan_ = Maximum(halfSpan_, fabsf(p.offset.t.y) + 0.5f * p.span);
+    noseLen_ = Maximum(noseLen_, p.offset.t.x + 0.5f * p.chord);
+    tailLen_ = Maximum(tailLen_, -p.offset.t.x + 0.5f * p.chord);
+  }
+}
+
+//==============================================================================
 void Glider::Init(const GliderDef& def, const Vec3& pos, const Mat3& rot) {
   def_ = &def;
   body_.Init(def.inertia, def.invInertia, def.mass);
@@ -262,6 +281,8 @@ void Glider::Init(const GliderDef& def, const Vec3& pos, const Mat3& rot) {
   body_.force = Vec3();
   body_.torque = Vec3();
   crashed_ = false;
+  grounded_ = false;
+  ComputeExtents();
   elevatorTrim_ = def.elevatorTrim;
   engineOmega_ = 0.0f;
   engineAngle_ = 0.0f;
@@ -288,6 +309,8 @@ void Glider::Relaunch(const Vec3& pos, const Mat3& rot, float speed) {
   body_.force = Vec3();
   body_.torque = Vec3();
   crashed_ = false;
+  grounded_ = false;
+  ComputeExtents();
   engineOmega_ = 0.0f;
   engineAngle_ = 0.0f;
   engineThrottle_ = 0.0f;
@@ -347,25 +370,82 @@ void Glider::Update(float dt, const World& world) {
 
     body_.Step(dt);
 
-    // Ground contact: check the wing tips as well as the CG - the glider is
-    // ~1.6 m across, so a centre-only check let it sink into the hill before
-    // the crash fired.
-    const float ground = world.TerrainHeight(body_.pos);
-    const Vec3 span = body_.rot.RowY();
-    float clearance = body_.pos.z - ground;
-    for (int k = -1; k <= 1; k += 2) {
-      const Vec3 tip = body_.pos + span * (k * 0.8f);
-      clearance = Minimum(clearance, tip.z - world.TerrainHeight(tip));
-    }
-    if (clearance < 0.2f) {
-      if (body_.vel.Length() > 3.5f) {
-        crashed_ = true;
-        body_.vel = Vec3();
-        body_.angVel = Vec3();
-      } else if (body_.pos.z < ground + 0.2f) {
-        body_.pos.z = ground + 0.2f;
-        body_.vel = Vec3();
-        body_.angVel = Vec3();
+    // Ground contact. Sample the CG, both wing tips (the real half span) and
+    // the nose/tail, take the deepest penetration, and classify it: a hard
+    // impact is a crash, anything softer is a landing that rests or rolls on
+    // the surface. The body is always pushed out of the ground, so no part can
+    // fly below it - the old code only lifted the CG and treated any wing-tip
+    // graze at forward speed as a crash, which made landing impossible.
+    grounded_ = false;
+    {
+      Vec3 pts[5];
+      float margin[5];
+      pts[0] = body_.pos;
+      margin[0] = 0.12f;  // fuselage/gear
+      pts[1] = body_.pos + body_.rot.RotateVec(Vec3(0, halfSpan_, 0));
+      pts[2] = body_.pos + body_.rot.RotateVec(Vec3(0, -halfSpan_, 0));
+      margin[1] = margin[2] = 0.03f;
+      pts[3] = body_.pos + body_.rot.RotateVec(Vec3(noseLen_, 0, 0));
+      pts[4] = body_.pos + body_.rot.RotateVec(Vec3(-tailLen_, 0, 0));
+      margin[3] = margin[4] = 0.04f;
+      float pen = 0.0f;
+      for (int k = 0; k != 5; ++k)
+        pen = Maximum(pen, world.TerrainHeight(pts[k]) + margin[k] - pts[k].z);
+      if (pen > 0.0f) {
+        const float descend = -body_.vel.z;
+        const float speed = body_.vel.Length();
+        const float bank = acosf(ClampToRange(body_.rot.RowZ().z, -1.0f, 1.0f));
+        float slope = 0.0f;
+        if (world.terrain) {
+          float gx, gy;
+          world.terrain->Gradient(body_.pos.x, body_.pos.y, &gx, &gy);
+          slope = sqrtf(gx * gx + gy * gy);
+        }
+        // Hard: coming down fast, way too fast, or fast into a banked/tilted
+        // surface (a wing-tip strike or flying into a ridge) rather than
+        // settling level onto a runway. Measured: a porpoising hand launch
+        // touches at ~4 m/s descent and must land; a hillside skim at 11 m/s
+        // on a 20 degree face must crash.
+        const bool hard = descend > 4.5f || speed > 22.0f ||
+                          (speed > 8.0f && (bank > 0.5f || slope > 0.2f));
+#ifdef PICASIM_CONTACT_DEBUG
+        printf("[contact] pen %.3f descend %.2f speed %.2f bank %.2f pitch %.2f slope %.2f hard %d\n",
+               pen, descend, speed, bank, asinf(ClampToRange(body_.rot.RowX().z, -1.0f, 1.0f)),
+               slope, (int)hard);
+#endif
+        body_.pos.z += pen;
+        if (hard) {
+          crashed_ = true;
+          body_.vel = Vec3();
+          body_.angVel = Vec3();
+        } else {
+          grounded_ = true;
+          if (body_.vel.z < 0.0f) body_.vel.z = 0.0f;
+          // Constant rolling/sliding resistance (not a speed-proportional
+          // drag): light under power so a model can accelerate to takeoff,
+          // firm when idle so a landing settles quickly. Rotation is damped
+          // either way so a touched-down model does not cartwheel.
+          const float hSpeed = sqrtf(body_.vel.x * body_.vel.x + body_.vel.y * body_.vel.y);
+          const float decel = (engineThrottle_ > 0.1f ? 0.4f : 6.0f) * dt;
+          if (hSpeed > decel && hSpeed > 1e-4f) {
+            const float keep = (hSpeed - decel) / hSpeed;
+            body_.vel.x *= keep;
+            body_.vel.y *= keep;
+          } else {
+            body_.vel.x = 0.0f;
+            body_.vel.y = 0.0f;
+          }
+          body_.angVel *= expf(-5.0f * dt);
+          // With no power, a touched-down model stays on the surface and
+          // rolls to a stop instead of bouncing back into the air on residual
+          // lift and hitting again harder. Powered models are left free to
+          // lift off under throttle.
+          if (engineThrottle_ < 0.1f && body_.vel.z > 0.0f) body_.vel.z = 0.0f;
+          if (speed < 0.35f && engineThrottle_ < 0.02f) {
+            body_.vel = Vec3();
+            body_.angVel = Vec3();
+          }
+        }
       }
     }
   }

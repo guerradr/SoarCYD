@@ -38,6 +38,8 @@ struct FlightResult {
   float speed;     // airspeed, m/s
   float maxYawRate;
   bool finite;
+  bool belowGround;  // the CG ever dipped under the terrain
+  bool landed;       // resting on the ground at the end, not crashed
 };
 
 static FlightResult Fly(int plane, int scenery) {
@@ -66,16 +68,20 @@ static FlightResult Fly(int plane, int scenery) {
   r.crashed = false;
   r.seconds = 20.0f;
   r.maxYawRate = 0.0f;
+  r.belowGround = false;
+  r.landed = false;
   const float dt = 1.0f / 200.0f;
   for (int i = 1; i <= 200 * 20; ++i) {
     glider.Update(dt, world);
     const RigidBody& b = glider.Body();
     r.maxYawRate = Maximum(r.maxYawRate, fabsf(b.angVel.z));
+    if (b.pos.z < terrain.Height(b.pos.x, b.pos.y) - 0.05f) r.belowGround = true;
     if (glider.Crashed()) {
       r.crashed = true;
       r.seconds = i * dt;
       break;
     }
+    r.landed = glider.OnGround();
   }
   const RigidBody& b = glider.Body();
   // Airspeed, not groundspeed: the launch is now into the wind, so flying up the
@@ -91,7 +97,7 @@ static FlightResult Fly(int plane, int scenery) {
 int main() {
   // C1: fly every plane on every site.
   char buf[160];
-  bool allFly = true, allFinite = true;
+  bool allFly = true, allFinite = true, allAbove = true;
   for (int p = 0; p != PlaneCount(); ++p) {
     for (int s = 0; s != Terrain::kStyleCount; ++s) {
       const FlightResult r = Fly(p, s);
@@ -113,11 +119,129 @@ int main() {
                Terrain::StyleAt(s).name, r.crashed ? "landed" : "crashed", r.seconds, r.speed);
       }
       if (!r.finite) allFinite = false;
+      if (r.belowGround) allAbove = false;
     }
   }
   snprintf(buf, sizeof buf, "%d plane/site combinations", PlaneCount() * Terrain::kStyleCount);
   Check("C1 every plane flies on every scenery", allFly, allFly ? buf : "see above");
   Check("C1b all states finite", allFinite, "");
+  Check("C1e no part flies below the ground", allAbove, "");
+
+  // C18: every plane's visual mesh fits the renderer's per-frame batch with the
+  // terrain mesh and the shadow ring, and every plane has a distinct, sane
+  // airframe (positive mass, at least one panel, finite inertia inverse).
+  {
+    bool batchOk = true, defOk = true;
+    int worst = 0;
+    for (int p = 0; p != PlaneCount(); ++p) {
+      const MeshView& m = PlaneMesh(p);
+      const int batchVerts = m.triCount * 3 + 14 * 14 + 13;
+      if (batchVerts > Renderer::MAX_VERTS || m.triCount > Renderer::MAX_TRIS) batchOk = false;
+      if (batchVerts > worst) worst = batchVerts;
+      const GliderDef& d = PlaneDef(p);
+      if (!(d.mass > 0.0f) || d.numPanels == 0 || d.panels == nullptr) defOk = false;
+      for (int k = 0; k != 6; ++k)
+        if (!isfinite(d.invInertia[k])) defOk = false;
+    }
+    snprintf(buf, sizeof buf, "%d planes, worst batch %d/%d verts, defs %s", PlaneCount(), worst,
+             Renderer::MAX_VERTS, defOk ? "ok" : "BAD");
+    Check("C18 all plane meshes and airframes fit", batchOk && defOk, buf);
+  }
+
+  // C17: a powered model starts on the ground on flat sites and is thrown into
+  // the air on glider slopes (and photo slopes).
+  {
+    const bool ok = GroundStartFor(4, 3) && GroundStartFor(4, 6) && !GroundStartFor(4, 0) &&
+                    !GroundStartFor(4, 5) && !GroundStartFor(4, 7) && !GroundStartFor(0, 3) &&
+                    !GroundStartFor(0, 0) && !GroundStartFor(4, -1) && !GroundStartFor(4, 99);
+    Check("C17 powered ground start on flat sites only", ok, "");
+  }
+
+  // C16: a gentle touchdown is a landing (no crash, no sinking through the
+  // ground), while a hard impact is still a crash.
+  {
+    Terrain t;
+    t.SetStyle(3);  // flat Field
+    World w;
+    w.terrain = &t;
+    w.turbulence = 0.0f;
+    struct Touch {
+      bool crashed, grounded, below;
+      float rest;
+    };
+    auto run = [&](const Vec3& p, const Mat3& rot, float speed, float seconds) {
+      Glider g;
+      g.Init(PlaneDef(0), p, rot);
+      g.SetYawDamper(1.0f);
+      float ch[10] = {0};
+      g.SetControls(ch);
+      g.Relaunch(p, rot, speed);
+      Touch r = {false, false, false, 0.0f};
+      for (int i = 0; i != (int)(seconds * 200.0f); ++i) {
+        g.Update(1.0f / 200.0f, w);
+        const Vec3 q = g.Body().pos;
+        if (q.z < t.Height(q.x, q.y) - 0.05f) r.below = true;
+        if (g.Crashed()) {
+          r.crashed = true;
+          break;
+        }
+      }
+      r.grounded = g.OnGround();
+      const Vec3 q = g.Body().pos;
+      r.rest = q.z - t.Height(q.x, q.y);
+      return r;
+    };
+    const Touch soft = run(Vec3(0, 0, 5), Mat3(), 10.0f, 15.0f);
+    // Nearly vertical arrival at 20 m/s: a real impact, not a landing.
+    const float a = 1.35f;  // ~77 degrees nose down
+    const Mat3 down(Vec3(cosf(a), 0, -sinf(a)), Vec3(0, 1, 0), Vec3(sinf(a), 0, cosf(a)));
+    const Touch hard = run(Vec3(0, 0, 8), down, 20.0f, 15.0f);
+    snprintf(buf, sizeof buf,
+             "soft: crash %d ground %d below %d rest %.2f m; hard: crash %d ground %d",
+             (int)soft.crashed, (int)soft.grounded, (int)soft.below, soft.rest,
+             (int)hard.crashed, (int)hard.grounded);
+    Check("C16 gentle touchdown lands, hard impact crashes",
+          !soft.crashed && soft.grounded && !soft.below && soft.rest > -0.05f && hard.crashed,
+          buf);
+  }
+
+  // C1e: a powered model starting at rest on flat ground takes off under
+  // throttle instead of crashing or sinking into the ground.
+  {
+    Terrain t;
+    t.SetStyle(3);  // flat Field
+    World w;
+    w.terrain = &t;
+    w.turbulence = 0.0f;
+    const Vec3 p(0, 0, 0.16f);
+    const float stance = 0.14f;  // taildragger stance, the same as launch()
+    const Mat3 rot(Vec3(cosf(stance), 0, sinf(stance)), Vec3(0, 1, 0),
+                   Vec3(-sinf(stance), 0, cosf(stance)));
+    Glider g;
+    g.Init(PlaneDef(4), p, rot);
+    g.SetYawDamper(1.0f);
+    float ch[10] = {0};
+    ch[3] = 1.0f;  // full throttle
+    g.SetControls(ch);
+    g.Relaunch(p, rot, 0.0f);
+    float maxZ = p.z, maxSpeed = 0.0f;
+    bool crashed = false, below = false;
+    for (int i = 0; i != 600; ++i) {
+      g.Update(1.0f / 100.0f, w);
+      const Vec3 q = g.Body().pos;
+      maxZ = fmaxf(maxZ, q.z);
+      maxSpeed = fmaxf(maxSpeed, g.Speed());
+      if (q.z < t.Height(q.x, q.y) - 0.05f) below = true;
+      if (g.Crashed()) {
+        crashed = true;
+        break;
+      }
+    }
+    snprintf(buf, sizeof buf, "from rest: peak %.1f m, max speed %.1f m/s, crash %d, below %d",
+             maxZ - p.z, maxSpeed, (int)crashed, (int)below);
+    Check("C1f powered model takes off from the ground", !crashed && !below &&
+              maxZ > p.z + 3.0f && maxSpeed > 8.0f, buf);
+  }
 
   // C1c: Extra3DLarge is the first powered model: baked PropellerEngine data,
   // mesh within the renderer's per-frame vertex/triangle batch, and unpowered
@@ -125,7 +249,7 @@ int main() {
   {
     const int extra = 4;
     char detail[200] = "plane missing";
-    bool ok = PlaneCount() == 5 && PlaneInfo(extra).name &&
+    bool ok = PlaneCount() >= 5 && PlaneInfo(extra).name &&
               PlaneInfo(extra).name[0] == 'E';
     if (ok) {
       const GliderDef& d = PlaneDef(extra);
@@ -671,7 +795,7 @@ int main() {
       const Vec3 wind = t.WindDirection();
       const float off = t.Height(cam.x + 4000.0f, cam.y);
       const bool style = st.photo == 4 && st.photoHeightfield && st.pilotOnly && st.flatGround;
-      const bool pano = pica_flatland_photo::kPanW == 512 && pica_flatland_photo::kPanH == 256 &&
+      const bool pano = pica_flatland_photo::kPanW == 1024 && pica_flatland_photo::kPanH == 512 &&
                         pica_flatland_height::kSize == 129;
       const bool camOk = fabsf(cam.x + 80.0f) < 0.01f && fabsf(cam.y + 240.0f) < 0.01f &&
                          fabsf(cam.z - 113.11f) < 0.01f;
@@ -1093,20 +1217,26 @@ int main() {
           buf);
   }
 
-  // C5e: PIP and MAG are mutually exclusive in every LENS mode; Auto shows
-  // PIP normally and swaps to MAG only when the model is small.
+  // C5e: PIP and MAG are mutually exclusive in every LENS mode; explicit MAG
+  // always magnifies, and Auto shows PIP normally but swaps to MAG with
+  // hysteresis once the model's projected span is small.
   {
     const bool off = LensDisplayFor(kLensOff, false) == kLensDisplayNone &&
                      LensDisplayFor(kLensOff, true) == kLensDisplayNone;
     const bool pip = LensDisplayFor(kLensPip, false) == kLensDisplayPip &&
                      LensDisplayFor(kLensPip, true) == kLensDisplayPip;
-    const bool mag = LensDisplayFor(kLensMag, false) == kLensDisplayNone &&
+    const bool mag = LensDisplayFor(kLensMag, false) == kLensDisplayMag &&
                      LensDisplayFor(kLensMag, true) == kLensDisplayMag;
     const bool autoMode = LensDisplayFor(kLensAuto, false) == kLensDisplayPip &&
                           LensDisplayFor(kLensAuto, true) == kLensDisplayMag;
-    snprintf(buf, sizeof buf, "off %d pip %d mag %d auto %d", (int)off, (int)pip, (int)mag,
-             (int)autoMode);
-    Check("C5e LENS modes are mutually exclusive", off && pip && mag && autoMode, buf);
+    LensLatch latch;
+    const bool hysteresis = !latch.Update(30.0f) && latch.Update(15.0f) &&
+                            latch.Update(20.0f) && !latch.Update(23.0f) &&
+                            latch.Update(10.0f) && latch.Update(0.0f);
+    snprintf(buf, sizeof buf, "off %d pip %d mag %d auto %d hysteresis %d", (int)off, (int)pip,
+             (int)mag, (int)autoMode, (int)hysteresis);
+    Check("C5e LENS modes are mutually exclusive", off && pip && mag && autoMode && hysteresis,
+          buf);
   }
 
   // C5c: pressing RESET in the main menu restores flight settings only. The

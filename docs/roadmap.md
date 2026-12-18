@@ -1874,3 +1874,83 @@ Implemented and verified; tag `v0.45-pilot-lens-extra3d-flatland`.
 `pc/device_v045_pilot_meadow_off.png`, `_pip.png`, `_auto.png`,
 `pc/device_v045_mag_active.png`, `pc/device_v045_menu.png`,
 `pc/device_v045_extra3d.png`, `pc/device_v045_flatland.png`.
+
+### v0.46 implementation record (2026-12-19)
+
+Implemented and verified; tag `v0.46-landing-lens-content-panoramas`.
+
+**Changes**
+- **MAG for every plane** (`src/ui/lens.h`, `src/render/glider_view.*`,
+  `src/main.cpp`, `pc/content_test.cpp`):
+  - `LensDisplayFor(kLensMag, ...)` now always returns MAG. It used to require
+    the small-model trigger, so a large model (ASW 28, Extra 300) in explicit
+    MAG mode showed nothing at all.
+  - Auto now triggers on projected wing span, not bounding radius:
+    `GliderSpan()` (mesh `maxY-minY`) with a `LensLatch` hysteresis at
+    16 px on / 22 px off, so Auto swaps to MAG much earlier and cannot
+    flicker. C5e covers the latch sequence.
+- **Landing instead of crash-or-nothing** (`src/sim/flight.*`,
+  `pc/content_test.cpp`, `pc/physics_test.cpp`):
+  - Contact samples the CG, the real wing tips (`halfSpan` from the panels)
+    and the nose/tail (`ComputeExtents`), and pushes the body out by the
+    deepest penetration every step. The old code used a fixed 0.8 m tip and
+    only lifted the CG, which is how a wing tip could sink into the hill.
+  - Classification: hard (crash) when descent > 4.5 m/s, speed > 22 m/s, or
+    fast contact (>8 m/s) with bank > 28 deg or terrain slope > 0.2; otherwise
+    a landing (`OnGround()`), with constant rolling resistance (0.4 m/s^2
+    under power, 6 m/s^2 idle), angular damping and a no-power stick-to-ground
+    rule so a landing settles instead of bouncing.
+  - New C16 (gentle touchdown lands, near-vertical impact crashes), C1e (no
+    part below ground across all combinations) and updated physics P1 crash
+    pose (intended change, 0.18 m).
+  - In game: a landed glider relaunches after 2 s; a powered model stays on
+    the ground for takeoff.
+- **Extra ground start** (`src/content.*`, `src/main.cpp`, `pc/content_test.cpp`):
+  - `GroundStartFor(plane, scenery)` = powered airframe and a flat site
+    (Field, Flatland). `launch()` then places it at rest on the ground in a
+    taildragger stance (8 deg nose up) instead of throwing it; slope and photo
+    slopes keep the airborne hand launch. C17 and C1f (from rest, full
+    throttle: peak +14.1 m, 27.4 m/s, no crash, no below-ground frames).
+- **Mountains panorama** (`tools/bake_panorama.py`,
+  `src/data/mountains_panorama.h`):
+  - Baker parameterised (`--w/--h/--el-top/--el-bottom/--out/--ns/--preview`)
+    and the strip re-baked at 1024x232 covering +35 to -45 degrees (was
+    512x120 covering +35 to -8). The rows below -8 used to clamp to the
+    bottom row, which is the vertical smear seen looking down the hill.
+  - Alpine colour ramp (meadow, forest, rock on steep faces, snow line,
+    distance haze) and lighting from `Lighting.xml` (bearing 240, elevation
+    70, PicaSim's -90 panorama offset -> 150).
+- **Flatland panorama** (`src/data/flatland_panorama.h`): re-baked at
+  1024x512 from the 1024^2 `/1` faces (was 512x256). 1536x768 was measured at
+  ~12 fps because one texel then spans <1.55 screen rows and the renderer
+  loses its row-pair fast path; 1024x512 keeps the fast path and matches
+  MtnPhoto.
+- **More planes** (`src/content.*`, `src/data/discus_*`, `phase6_*`, `ahi_*`):
+  - Discus (4 m, 4.18 kg, trim -0.14), Phase 6 (1.6 m, 1.27 kg, -0.06) and
+    Ahi (1.2 m, 0.93 kg, -0.11) baked from PicaSim XML/AC, meshes 232/109/101
+    triangles. Plane table now carries `bakedDef` + `meshId`, and the Weasel
+    variant panel storage is fixed at 3 entries so it no longer grows with the
+    plane list. 8 planes, C18 checks every mesh against the renderer batch.
+  - Yak54 was fetched, baked and tried but is pitch-unstable in this
+    simplified flight model (tumbles or dives at every trim/launch tested), so
+    it is not in the table; its generated headers were removed.
+
+**Verification (final 0.46 device build, COM5)**
+- Boot banner `=== PicaSim CYD 0.46 ===`; heap 253,612 at boot (was 247,780).
+- `tools\check_fast.ps1`: exit 0. RAM 115,004 / 327,680 (35.1%); flash
+  1,858,909 / 3,145,728 (59.1%).
+- 200-frame identity soak (`I`): 200/200 identical, mismatches 0, hash
+  `db3d1440` (one earlier run showed a single non-reproducible mismatch; two
+  reruns were clean). `Y` band self-test DMA==blocking `fa73e20e`; `H` raw
+  hash `34821541` in DMA-overlap and blocking modes.
+- Discus in explicit MAG: centre ring 64 hit samples, PIP border 0 - the
+  large-model MAG fix on the panel.
+- Extra3D on Flatland: starts at ~0.4 m/s on the ground at the camera point,
+  then under `T 100` reaches 12.5 m/s and climbs (device log z 111.4 staying
+  on the plateau during the roll, then rising); PC C1f peak +14.1 m.
+- Scenery frames `pc/device_v046_mountains.png` and
+  `pc/device_v046_flatland.png`; Flatland now fills 1024x512 from flash with
+  the row-pair path. Mountains stays around 19-21 fps in Pilot view with the
+  larger strip (pose-dependent; ~1.9 MB heap).
+- The Flatland `/1` panorama and heightfield remain in flash; heap on the
+  direct-flash photo sites measured 207 KB after the RAM drop.

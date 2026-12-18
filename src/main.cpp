@@ -244,7 +244,6 @@ static const float kChaseFov = 0.9f;  // ~51 degrees vertical, the tuned chase l
 static void launch() {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
-  const Vec3 p(site.x, site.y, site.z + terrain.Style().launchAgl);
   // Throw into the wind, exactly as PicaSim does everywhere:
   // Aeroplane::LaunchNormal takes the launch direction as -GetWindDirection(),
   // so the model starts with airspeed, not groundspeed. On a photofield this is
@@ -253,11 +252,24 @@ static void launch() {
   const Vec3 windDir = terrain.WindDirection();
   const Vec3 heading(-windDir.x, -windDir.y, 0);
   const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(heading.y, heading.x));
-  // Measurement: the baked Weasel trims at 12-13 m/s and stalls from a 6 m/s
-  // throw (crashed 2.8 s after launch every time), so the hand launch uses
-  // 10 m/s (per-glider, from the content table): it survives without input and
-  // still reads as a throw.
-  glider.Relaunch(p, rot, PlaneInfo(settings.plane).launchSpeed);
+  // A powered model on a flat site starts on the ground, stationary: the
+  // runway takeoff. Everywhere else (ridge and photo slopes) it is thrown into
+  // the air with the usual hand-launch speed.
+  const bool groundStart = GroundStartFor(settings.plane, settings.scenery);
+  Vec3 p;
+  Mat3 launchRot = rot;
+  float launchSpeed = PlaneInfo(settings.plane).launchSpeed;
+  if (groundStart) {
+    p = Vec3(site.x, site.y, terrain.Height(site.x, site.y) + 0.16f);
+    launchSpeed = 0.0f;
+    // Taildragger stance: a few degrees nose up, so the wing can carry the
+    // model off as it accelerates instead of being pinned flat.
+    const float a = 0.14f;
+    launchRot = Mat3(Vec3(cosf(a), 0, sinf(a)), Vec3(0, 1, 0), Vec3(-sinf(a), 0, cosf(a)));
+  } else {
+    p = Vec3(site.x, site.y, site.z + terrain.Style().launchAgl);
+  }
+  glider.Relaunch(p, launchRot, launchSpeed);
   // The flight clock starts with the throw.
   score.Start();
   camera.pos = p - rot.RowX() * 6.0f + Vec3(0, 0, 2.0f);
@@ -1320,6 +1332,21 @@ void loop() {
       Serial.printf("[score] flight %.0f s, best %.0f s%s\n", score.current, score.best,
                     beat ? " NEW BEST" : "");
     }
+    // A glider that lands has ended its flight: relaunch after a short pause
+    // (no crash banner). A powered model stays on the ground so the pilot can
+    // throttle up and take off again.
+    static uint32_t landedSince = 0;
+    const bool landed = !glider.Crashed() && glider.OnGround() && glider.Speed() < 1.0f &&
+                        PlaneDef(settings.plane).engine.maxTorque == 0.0f;
+    if (landed) {
+      if (landedSince == 0) landedSince = millis();
+      if (millis() - landedSince > 2000) {
+        landedSince = 0;
+        launch();
+      }
+    } else {
+      landedSince = 0;
+    }
   }
 
   loopUs += (uint32_t)(realDt * 1e6f);
@@ -1340,11 +1367,13 @@ void loop() {
   const bool lensAllowed = settings.view == 1 && lensBuf != nullptr && !startScreen.IsOpen() &&
                            !glider.Crashed() && !menu.IsOpen() && !radioPage.IsOpen();
   int lensDisplay = kLensDisplayNone;
+  static LensLatch lensLatch;
+  if (!lensAllowed) lensLatch.active = false;
   if (lensAllowed) {
     const float focal = (SCR_H * 0.5f) / tanf(ClampToRange(camera.fovY, 0.05f, 3.0f) * 0.5f);
     const float dist = (glider.Body().pos - pilotEye).Length();
-    const float rpx = ModelScreenRadiusPx(focal, GliderRadius(glider), dist);
-    const bool modelSmall = rpx > 0.0f && rpx < MagnifierLayout::kTriggerRadiusPx;
+    const float spanPx = dist > 0.1f ? focal * GliderSpan(glider) / dist : 1e9f;
+    const bool modelSmall = lensLatch.Update(spanPx);
     lensDisplay = LensDisplayFor(settings.lens, modelSmall);
   }
   const uint32_t tPip0 = micros();

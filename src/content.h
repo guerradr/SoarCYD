@@ -20,6 +20,20 @@ struct PlaneStyle {
   float elevatorThrow;
   uint16_t wing, fuselage;
   float elevatorTrim;  // fixed stick-unit trim (Extra3D hands-off trim)
+  // A fully baked airframe, or null for a Weasel variant scaled at startup.
+  const GliderDef* bakedDef;
+  uint8_t meshId;  // index into the baked visual meshes
+};
+
+// Baked visual meshes, one per airframe family.
+enum PlaneMeshId {
+  kMeshWeasel = 0,
+  kMeshAsw,
+  kMeshExtra3D,
+  kMeshDiscus,
+  kMeshPhase6,
+  kMeshAhi,
+  kMeshCount
 };
 
 // A baked AC3D mesh, in millimetres, body frame. Triangles carry their colour in
@@ -41,5 +55,9 @@ const MeshView& PlaneMesh(int index);
 bool ViewLockedForScenery(int scenery);
 // The selected plane's elevator throw, for Glider::SetElevatorScale.
 float PlaneElevatorScale(int plane);
+// True when the plane starts on the ground instead of being hand-launched:
+// a powered model on a flat site has room to roll and take off. On glider
+// slopes (and photo slopes) it still launches into the air.
+bool GroundStartFor(int plane, int scenery);
 
 #endif
