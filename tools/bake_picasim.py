@@ -310,6 +310,45 @@ def parse_glider(path):
                        "collide": battr(se, "collide", True)})
     return wings, fuselages, shapes
 
+def parse_engine(path):
+    """Port of PropellerEngine::ReadFromXML/Init for the first engine."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    tree = ET.fromstring("<Root>" + text + "</Root>")
+    e = tree.find("Physics/Aerodynamics/PropellerEngine")
+    if e is None:
+        return None
+    max_rpm = fattr(e, "maxRPM", 0.0)
+    if max_rpm == 0.0:
+        max_rpm = 10000.0
+    min_rpm = fattr(e, "minRPM", 0.0)
+    channel = 3
+    for i in range(7):
+        if fattr(e, "controlPerChannel%d" % i, 0.0) != 0.0:
+            channel = i
+            break
+    return {
+        "numBlades": int(fattr(e, "numBlades", 2)),
+        "radius": fattr(e, "radius", 0.1905),
+        "pitch": fattr(e, "pitch", 0.18),
+        "bladeChord": fattr(e, "bladeChord", 0.015),
+        "cl0": fattr(e, "CL0", 0.5),
+        "clPerDegree": fattr(e, "CLPerDegree", 0.1),
+        "cd0": fattr(e, "CD0", 0.05),
+        "cdInduced": fattr(e, "CDInducedMultiplier", 2.0),
+        "stallAngleDeg": fattr(e, "stallAngle", 10.0),
+        "inertia": fattr(e, "inertia", 0.001),
+        "maxTorque": fattr(e, "maxTorque", 10.0),
+        "maxOmega": max_rpm * 2.0 * math.pi / 60.0,
+        "minOmega": min_rpm * 2.0 * math.pi / 60.0,
+        "frictionTorque": fattr(e, "frictionTorque", 0.0),
+        "aeroTorqueScale": fattr(e, "aeroTorqueScale", 1.0),
+        "diskAreaScale": fattr(e, "propDiskAreaScale", 0.4),
+        "controlRate": fattr(e, "controlRate", 20.0),
+        "controlExp": fattr(e, "controlExp", 1.0),
+        "position": vec(e, "position"),
+        "controlChannel": channel,
+    }
+
 # ------------------------------------------------------------------ assembly
 def transform(rot, trans):
     return (rot[0], rot[1], rot[2], trans)
@@ -370,6 +409,7 @@ def main():
     symbol = sys.argv[3] if len(sys.argv) > 3 else "kWeasel"
     ap_xml = VENDOR / "data/SystemData/Aeroplanes" / glider_name / "Aeroplane.xml"
     wings, fuselages, shapes = parse_glider(ap_xml)
+    engine = parse_engine(ap_xml)
 
     # Aerofoils (by name, shared)
     aero_cache = {}
@@ -520,6 +560,23 @@ def main():
                                                inertia_inv[0][2], inertia_inv[1][2])))
     add("  kPanels, kAerofoils, kFuselages, %d," % len(fuselages))
     add("  %s, %s, %s, %s, %s, %s," % (fmt(6.0), fmt(-5.0), fmt(1.3), fmt(1.5), fmt(-1.5), fmt(1.0)))
+    if engine is not None:
+        epos = tuple(engine["position"][i] - com[i] for i in range(3))
+        add("  // PropellerEngine: %d blades, %.4f m radius, %.1f RPM max" %
+            (engine["numBlades"], engine["radius"], engine["maxOmega"] * 60.0 / (2.0 * math.pi)))
+        add("  {%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, {%s}, %d, %d}," % (
+            fmt(engine["maxTorque"]), fmt(engine["maxOmega"]), fmt(engine["minOmega"]),
+            fmt(engine["frictionTorque"]), fmt(engine["radius"]), fmt(engine["pitch"]),
+            fmt(engine["bladeChord"]), fmt(engine["inertia"]), fmt(engine["cl0"]),
+            fmt(engine["clPerDegree"]), fmt(engine["cd0"]), fmt(engine["cdInduced"]),
+            fmt(engine["stallAngleDeg"]), fmt(engine["aeroTorqueScale"]),
+            fmt(engine["diskAreaScale"]), fmt(engine["controlRate"]), fmt(engine["controlExp"]),
+            ", ".join(fmt(v) for v in epos), engine["numBlades"], engine["controlChannel"]))
+        # Fixed per-plane elevator trim is applied on top of the baked airframe
+        # (content.cpp fills it); 0 keeps every glider's existing trim.
+        lines[-1] += " 0.0f,"
+    else:
+        add("  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0}, 0, 0}, 0.0f,")
     add("};")
     add("")
     add("}  // namespace %s_ns" % out_name)

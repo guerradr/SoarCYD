@@ -14,12 +14,13 @@ Everything runs in the ESP32's internal memory.
 | --- | --- |
 | CYD firmware builds (`cyd2usb`, `cyd2usb_release`) | verified on this PC |
 | Renderer + terrain + glider frame | verified on the PC (image above) and on the device (numeric frame dumps) |
-| Flight model (Weasel, plus two derived variants) | verified on the PC: stable glide, symmetric elevator response, 9 plane/site combinations fly |
+| Flight model (Weasel/Ridge/Micro, ASW15, Extra3D) | verified on the PC: stable glide, symmetric elevator response, Extra3D 19-panel airframe with baked `PropellerEngine`, 35 plane/site combinations fly |
 | Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, ~215 KB heap free on flight sites, 20-24 fps steady (v0.39/v0.41) |
 | HUD redesign + start screen (v0.41) | verified on the CYD: start/menu/radio frames, Meadow/MtnPhoto HUD frames, HUD delta 0.58 ms raster, Meadow pilot 8.55 ms vs 8.2 ms v0.39 |
 | Scenery detail (v0.42) | verified on the CYD: vertex colour/gully patches, smooth sky gradient, procedural clouds, 14x14 mesh, attitude glider shading; steady fps 24/24.2/24/25/24/20.8, heap >=154 KB |
 | Display push overlap (v0.43) | DMA double-buffered band push behind `PICASIM_PUSH_OVERLAP`; `K` runtime toggle; `Y` panel readback DMA==blocking; 200/200 identical frames; Meadow 26.0 vs 21.5 fps blocking; heap >=165 KB |
 | Transparent HUD + ridge pilot + magnifier (v0.44) | transparent outlined HUD (alpha cards measured 4.4 ms, fell back), ridge-crest pilot eye, Pilot-only PIP at top-right, DSM2/input lower-left, MAG row + 64 px magnifier, terrain-following shadow; all PC gates, panel readback and 200-frame soak pass |
+| Pilot forward + LENS + Extra3D + Flatland (v0.45) | pilot eye forward on the upper slope with clear forward line of sight; combined LENS row (Off/PIP/MAG/Auto, default Auto), shared 8 KB buffer, one active lens rendered every frame; PicaSim Extra3DLarge motor plane (2.09 kg, NACA0015, ring blade-element engine, throttle climb); PicaSim Flatland 512x256 panorama + 129^2 heightfield with thermal photo site; all PC gates, panel readback, soak and device frames pass |
 | DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
 | Touch settings menu, touch stick | verified on the CYD over the same code path a finger uses |
 | Display image quality | measured only as numbers (frame dumps); needs eyes on the panel for "does it look good" |
@@ -44,7 +45,13 @@ replaces everything around it:
     exponential, servo rate and clamp, flap angle to extra CL/CD/CM/camber).
   - `AerofoilDefinition::ApplyForces` force directions, ground-effect formula,
     lift-position offset and the air-density model.
-  - The Weasel aeroplane definition and its aerofoils, and the Meadow heightmap.
+  - The Weasel, ASW15 and Extra3DLarge aeroplane definitions and their
+    aerofoils (NACA0006/0009/0015, HS130, Wortmann FX61-163), plus the
+    Extra3DLarge `PropellerEngine` data (2 blades, 0.1905 m radius, 0.35 N m,
+    18000 rpm, 4-ring blade-element thrust/torque model).
+  - The Mountains, MountainsDynamicSoaring and Flatland panorama
+    faces/heightfields, resampled to palette-indexed panoramas and 20 m
+    collision heightfields.
 - **New**: the ESP32 host, the banded z-buffered triangle renderer, the rigid
   body, the terrain mesh, the HUD, touch sticks and the S.Bus decoder.
 
@@ -116,26 +123,31 @@ never blocks the game loop.
   panel; taps/drags inside that circle only move the stick and drags never
   open the panel. There is no permanent SETUP button; a short boot hint says
   "tap outside stick: setup". The panel has a scrollable list (PLANE, VIEW,
-  ATTITUDE, HUD, MAG, SCENERY, WIND, TURB, EXPO, RADIO) and a fixed footer with
-  RESET and RESUME. Swipe/drag up or down scrolls whole rows without changing
-  a setting; a tap (no drag) activates a row. RESET restores flight settings
-  only (never radio setup or bind protocol). The flight pauses while the panel
-  is open and closes on RESUME, an outside tap, or 30 s idle. Serial `[` / `]`
-  scroll the open menu. The HUD row turns the flight overlay On/Off (the
-  attitude window, touch-stick ring and crash message stay independent).
-  Settings are saved to NVS and restored at boot.
+  LENS, HUD, SCENERY, WIND, TURB, EXPO, RADIO) and a fixed footer with RESET and
+  RESUME. Swipe/drag up or down scrolls whole rows without changing a setting;
+  a tap (no drag) activates a row. RESET restores flight settings only (never
+  radio setup or bind protocol). The flight pauses while the panel is open and
+  closes on RESUME, an outside tap, or 30 s idle. Serial `[` / `]` scroll the
+  open menu. The LENS row cycles Off / PIP / MAG / Auto (default Auto: PIP
+  normally, MAG when the model is below the small-model threshold; only one
+  lens is ever shown). Old NVS `pip`/`mag` settings migrate once to `lens`.
+  The HUD row turns the flight HUD On/Off (the active lens, touch-stick ring
+  and crash message stay independent). Settings are saved to NVS and restored
+  at boot.
 
 | View mode (SETUP -> VIEW: Chase / Pilot) | What you see |
 | --- | --- |
 | Chase | Camera behind the model at a constant size; no attitude window. |
-| Pilot | A fixed eye on the ground at the ridge crest for analytic sites (the photograph camera point for a photofield), tracking the model. It zooms with distance, keeps the horizon in frame, and shows the optional top-right attitude window and centre magnifier. |
+| Pilot | A fixed eye on the forward upper slope for analytic sites (the photograph camera point for a photofield), tracking the model. It zooms with distance, keeps the horizon in frame, and shows the one active lens (PIP or MAG from LENS). |
 
-The **attitude window** (top right, Pilot view only) is a second view from the
-same pilot eye aimed at the model: flat background, no ground, no horizon, just
-the model, so roll, pitch and yaw are readable at a glance. It renders every
-third frame and reuses the last buffer between renders; it is hidden and not
-rendered in Chase view. Switch views with the **VIEW** row in SETUP, or `V` on
-the serial console.
+The **lens** is a second view from the same pilot eye aimed at the model: a
+flat background, no ground and no horizon, so roll, pitch and yaw are readable
+at a glance. LENS chooses Off, PIP (top-right 80x48 window), MAG (centre 64x64
+magnifier for a distant model) or Auto (PIP normally, MAG when the projected
+model radius drops below the 5 px trigger). Only one lens is drawn at a time;
+the active lens is rendered every frame into one shared 64x64-word buffer and
+hidden in chase view, under the menu/radio/start screen and after a crash.
+Switch views with the **VIEW** row in SETUP, or `V` on the serial console.
 
 
 | Glider | Throw | Character |
@@ -143,12 +155,18 @@ the serial console.
 | Weasel | 10 m/s | the baked PicaSim model; the reference |
 | Ridge | 13 m/s | 1.6x span, 1.9x mass: floats, needs a firm throw |
 | Micro | 9 m/s | small and light, agile, leaves the slope easily |
+| ASW15 | 16 m/s | scale 5 m / 9.26 kg sailplane, NACA0009 + Wortmann FX61-163 |
+| Extra3D | 12 m/s | PicaSim Extra3DLarge: 1.5 m span, 2.09 kg, NACA0015; 0.35 N m propeller engine on throttle channel 3 (CYD maps the radio's -1..+1 throttle to 0..100%); -0.07 built-in elevator trim; throttle spool ~0.2 s, climb verified at full throttle |
 
 | Site | Summit | Slope at the launch | Look | Thermals |
 | --- | --- | --- | --- | --- |
 | Meadow | 70 m | 38.7 deg | green rolling hill, 6 trees | 4 columns, 3.0-4.1 m/s |
 | Alpine | 100 m | 48.8 deg | snow-capped peak, deeper blue sky | 4 columns, up to 4.4 m/s |
 | Coast | 48 m | 26.7 deg | low, wide, most trees | 4 columns, 2.4-2.8 m/s |
+| Field | 0 m | flat | flat thermal site with procedural panorama | 4 columns near launch |
+| Mountains | 150 m | 70.7 deg | steep dynamic-soaring ridge + heightfield strip | none (shear/lee sink) |
+| MtnPhoto | 126.2 m | 19.9 deg | MountainsDynamicSoaring photo cubemap (512x256) + heightfield occluder | none (ridge/DS) |
+| Flatland | 113.1 m | 0.0 deg (camera plateau) | Flatland 512x256 photo cubemap + 129^2 heightfield occluder, Pilot only | 4 columns around camera launch, 4 m fade-in |
 
 The air is alive away from the ridge: each site has four drifting thermal
 columns with a ring of sink around them, so leaving the slope is a real choice.
@@ -160,14 +178,14 @@ glider's top/underside shading follows its attitude relative to the sun.
 
 The HUD is a transparent navy-outlined text layer (no backing cards): speed,
 AGL and climb + bar at top-left, flight time, best time and wind vane at
-top-centre, input source at lower-left, and fps in dev builds only. The
-attitude window is Pilot-view only and sits in the true upper-right corner; it
-is hidden and not rendered in chase view. The MAG row toggles a centre 64 px
-magnifier that appears when the distant model is only a few pixels across.
-The pilot's ground eye stands on the ridge crest on analytic sites (photo
-sites stay at the photograph's camera point), and the glider shadow is a
-terrain-conforming ellipse. HUD Off hides the flight HUD layer while keeping
-the attitude window, touch-stick ring and crash message.
+top-centre, input source at lower-left, and fps in dev builds only. The active
+PIP or MAG lens is Pilot-view only and sits in the true upper-right corner
+(PIP) or screen centre (MAG); it is hidden and not rendered in chase view. The
+pilot's ground eye stands part-way down the upper forward slope on analytic
+sites (x = 0.40 * scaleX, 1.65 m up; photo sites stay at the photograph's
+camera point) so the ridge does not block the view flying away, and the glider
+shadow is a terrain-conforming ellipse. HUD Off hides the flight HUD layer
+while keeping the active lens, touch-stick ring and crash message.
 
 ## Build and checks
 
@@ -187,7 +205,9 @@ previous one is being pushed. Serial `K` toggles DMA overlap vs the original
 blocking push at runtime, `Y` runs the band bar self-test (and compares ST7789
 panel readback between DMA and blocking), `H` pushes a known 15-band pattern
 and reports its panel-readback hash, and `I` renders 200 identical start-screen
-frames with per-frame hashes to check consecutive-frame identity.
+frames with per-frame hashes to check consecutive-frame identity. Serial `T
+<pct>` (or `T -1` to return to radio) overrides throttle 0..100% for motor-plane
+checks; `1`..`7` select sceneries.
 
 Checks used while building (all run on this PC):
 
@@ -201,20 +221,42 @@ tools\device_check.ps1          # dumps one frame per site and verifies it numer
 ./pc/fly_test.exe
 ```
 
-`tools\bake_picasim.py` regenerates `src/data/glider_data.h` (from the Weasel
-XML and its aerofoils) and `src/data/terrain_data.h` (from the Meadow heightmap).
+`tools\bake_picasim.py` regenerates `src/data/glider_data.h` (Weasel),
+`src/data/asw_data.h`, `src/data/extra3d_data.h` (ASW15 and Extra3DLarge,
+including the `PropellerEngine` block) and `src/data/terrain_data.h`.
+`tools\bake_model.py --scale 0.0254 --weld 2.5 --height 1.0 --offset 0 0.03
+-0.05 --flipx --prefix kExtra3DModel` bakes `src/data/extra3d_model.h` (285
+triangles). `tools\bake_cubemap.py --name Flatland --w 512 --h 256 --out
+src/data/flatland_panorama.h --ns pica_flatland_photo` and
+`tools\bake_heightfield.py --src .../Flatland/Flatland.raw --out
+src/data/flatland_heightmap.h --min-z -8.38 --max-z 609.42 --plain-height -100
+--name Flatland --ns pica_flatland_height --fade 120` bake the Flatland
+panorama and collision grid.
 
 ## Limits of this build
 
-- Three gliders and three sites, all synthetic: no heightmap terrain, no sound,
-  no AI, no challenges, no scoring.
+- Five aircraft and seven sceneries: Weasel/Ridge/Micro, ASW15, Extra3D; and
+  Meadow, Alpine, Coast, Field, Mountains, MtnPhoto, Flatland. There is no
+  sound, AI, challenges or full scoring beyond the best flight time.
+- The Extra3D engine is a simplified port of PicaSim's ring blade-element
+  propeller model (thrust, spool and torque limit) with the motor reaction
+  torque omitted (it rolled the airframe hands-off without PicaSim's prop
+  damping/gyro terms), no prop wash on wings, and no wheel/ground-roll model.
+  It uses a -0.07 fixed elevator trim for hands-off stability.
 - Ground contact is crash-or-rest, not a full wheel/collision model.
-- Wing wash interactions, engine wash, slop angles, tethers and tow ropes are
-  not ported (they need parts of the game a glider does not use here).
+- Wing wash interactions, slop angles, tethers and tow ropes are not ported.
+- Flatland launches at the photographed camera point (about 1.8 m above its
+  plateau), so gliders land naturally after a few seconds unless they find the
+  thermal columns; its PC C1 gate checks a real flight rather than a 20 s soar.
 - Inertia is computed from part masses and positions rather than Bullet's
-  compound-shape principal inertia (an approximation). The glider variants are
+  compound-shape principal inertia (an approximation). The Weasel variants are
   scaled from the baked Weasel rather than re-baked from the game.
-- The visual wing thickness is exaggerated so the glider is visible.
+- The visual wing thickness is exaggerated on the Weasel/ASW meshes; Extra3D
+  uses height scale 1.0.
+- Flatland's six /1 faces are downsampled to a 512x256 palette strip and its
+  heightfield to 129x129 @ 20 m; the /2 detail set is not included.
+- The baked airframe tables are constant-initialized (`constexpr` math types)
+  so their 14+ KB of panel data lives in flash, not static RAM.
 
 ## Credits and licences
 

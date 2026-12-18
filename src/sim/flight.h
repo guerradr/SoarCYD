@@ -87,17 +87,28 @@ class Glider {
   float Speed() const { return body_.vel.Length(); }
   float Altitude() const { return body_.pos.z; }
   bool Crashed() const { return crashed_; }
+  // Powered-propeller state (zero for unpowered gliders).
+  float EngineOmega() const { return engineOmega_; }
+  float EngineRpm() const { return engineOmega_ * 9.5492966f; }
+  float EngineThrust() const { return engineThrust_; }
+  float EngineThrottle() const { return engineThrottle_; }
   void Relaunch(const Vec3& pos, const Mat3& rot, float speed);
 
  private:
   void ApplyPanelForces(float dt, const World& world, float airDensity, int i);
+  void ApplyEngine(float dt, const World& world, float airDensity);
   const GliderDef* def_ = nullptr;
   RigidBody body_;
   PanelState panels_[32];
   float channels_[10] = {0};
   float yawDamper_ = 0.0f;
   float elevatorScale_ = 1.0f;
+  float elevatorTrim_ = 0.0f;
   bool crashed_ = false;
+  float engineOmega_ = 0.0f;
+  float engineAngle_ = 0.0f;
+  float engineThrottle_ = 0.0f;
+  float engineThrust_ = 0.0f;
 };
 
 #endif

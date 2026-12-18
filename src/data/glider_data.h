@@ -186,6 +186,7 @@ static const GliderDef kWeasel = {
   {73.0332052, 230.9737435, 56.5775118, 0, -0.9248236, 0},
   kPanels, kAerofoils, kFuselages, 1,
   6, -5, 1.3, 1.5, -1.5, 1,
+  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0}, 0, 0}, 0.0f,
 };
 
 }  // namespace glider_data_ns

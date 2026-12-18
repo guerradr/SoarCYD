@@ -19,6 +19,7 @@ struct PlaneStyle {
   // control throws too). 1 = as baked.
   float elevatorThrow;
   uint16_t wing, fuselage;
+  float elevatorTrim;  // fixed stick-unit trim (Extra3D hands-off trim)
 };
 
 // A baked AC3D mesh, in millimetres, body frame. Triangles carry their colour in

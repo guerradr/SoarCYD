@@ -82,6 +82,17 @@ void DrawGlider(Renderer& r, const Glider& g, const MeshView& mesh, uint16_t win
   const float upDot = body.RowZ().Dot(Vec3(0.505f, -0.303f, 0.808f));
   const float topShade = ClampToRange(0.72f + 0.35f * upDot, 0.35f, 1.0f);
   const float bottomShade = ClampToRange(0.56f - 0.18f * upDot, 0.30f, 0.78f);
+  // Mark only the outer ~20% of the span as red/green wing tips. The old fixed
+  // 380 mm threshold covered nearly the whole 5 m ASW15 wing and over half the
+  // 1.4 m Extra3D wing.
+  int minV = 0, maxV = 0;
+  for (int i = 0; i != mesh.vertCount; ++i) {
+    const int y = mesh.verts[i][1];
+    if (y < minV) minV = y;
+    if (y > maxV) maxV = y;
+  }
+  const int tipLeftMm = (maxV * 4) / 5;
+  const int tipRightMm = (minV * 4) / 5;
 
   for (int i = 0; i != mesh.triCount; ++i) {
     const uint16_t* t = mesh.tris[i];
@@ -96,7 +107,8 @@ void DrawGlider(Renderer& r, const Glider& g, const MeshView& mesh, uint16_t win
     const int16_t* v1 = mesh.verts[t[1]];
     const int16_t* v2 = mesh.verts[t[2]];
     const int tipMm = (v0[1] + v1[1] + v2[1]) / 3;
-    if (tipMm > 380 || tipMm < -380) base = tipMm > 0 ? tipLeft : tipRight;
+    if (tipMm > tipLeftMm) base = tipLeft;
+    else if (tipMm < tipRightMm) base = tipRight;
 
     // Top lit, underside dark, modulated gently by the body's attitude. The
     // flag is baked from the geometry because the mesh winding is not

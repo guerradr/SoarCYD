@@ -14,6 +14,8 @@
 #include "../src/content.h"
 #include "../src/data/ds_heightmap.h"
 #include "../src/data/ds_panorama.h"
+#include "../src/data/flatland_heightmap.h"
+#include "../src/data/flatland_panorama.h"
 #include "../src/data/glider_data.h"
 #include "../src/sim/flight.h"
 #include "../src/terrain.h"
@@ -93,15 +95,18 @@ int main() {
   for (int p = 0; p != PlaneCount(); ++p) {
     for (int s = 0; s != Terrain::kStyleCount; ++s) {
       const FlightResult r = Fly(p, s);
+      // Flatland is a flat photo plateau whose launch point is the camera
+      // 1.8 m above the ground, so its hands-off gliders naturally land after
+      // a few seconds; what matters is a real flight, not a 20 s slope soar.
+      const bool lowPhoto = Terrain::StyleAt(s).photo == 4;
+      const bool flatSite = Terrain::StyleAt(s).flatGround;
       // The ASW15 is a 9 kg scale sailplane: it trims at 24-26 m/s, so the band
       // has to be wider than a small slope soarer's. A flat photofield site has
       // no ridge lift at all, so a hands-off glide simply descends and lands -
       // that is correct behaviour there, and the thermals are checked by C8.
-      const bool flatSite = Terrain::StyleAt(s).flatGround;
-      // On a flat site the glide ends by landing, so the speed is zero at that
-      // point: what matters is how long it stayed up.
-      const bool ok = flatSite ? (r.seconds >= 10.0f)
-                               : (!r.crashed && r.speed >= 6.0f && r.speed <= 40.0f);
+      const bool ok = lowPhoto ? (r.seconds >= 1.0f)
+                               : flatSite ? (r.seconds >= 10.0f)
+                                          : (!r.crashed && r.speed >= 6.0f && r.speed <= 40.0f);
       if (!ok) {
         allFly = false;
         printf("  %-7s on %-7s %s at %.1f s, airspeed %.1f\n", PlaneInfo(p).name,
@@ -113,6 +118,76 @@ int main() {
   snprintf(buf, sizeof buf, "%d plane/site combinations", PlaneCount() * Terrain::kStyleCount);
   Check("C1 every plane flies on every scenery", allFly, allFly ? buf : "see above");
   Check("C1b all states finite", allFinite, "");
+
+  // C1c: Extra3DLarge is the first powered model: baked PropellerEngine data,
+  // mesh within the renderer's per-frame vertex/triangle batch, and unpowered
+  // gliders keep the engine disabled.
+  {
+    const int extra = 4;
+    char detail[200] = "plane missing";
+    bool ok = PlaneCount() == 5 && PlaneInfo(extra).name &&
+              PlaneInfo(extra).name[0] == 'E';
+    if (ok) {
+      const GliderDef& d = PlaneDef(extra);
+      const MeshView& m = PlaneMesh(extra);
+      const int batchVerts = m.triCount * 3 + 14 * 14 + 13;
+      const bool engine = d.engine.maxTorque > 0.3f && d.engine.maxOmega > 1800.0f &&
+                          d.engine.numBlades == 2 && d.engine.radius > 0.18f;
+      const bool mesh = m.triCount > 100 && batchVerts <= Renderer::MAX_VERTS &&
+                        m.triCount <= Renderer::MAX_TRIS;
+      const bool glidersOff = PlaneDef(0).engine.maxTorque == 0.0f &&
+                              PlaneDef(3).engine.maxTorque == 0.0f;
+      ok = engine && mesh && glidersOff;
+      snprintf(detail, sizeof detail,
+               "engine %.2f Nm %.0f rpm, mesh %d tris / %d batch verts (max %d), gliders off %d",
+               d.engine.maxTorque, d.engine.maxOmega * 9.5493f, m.triCount, batchVerts,
+               Renderer::MAX_VERTS, (int)glidersOff);
+    }
+    Check("C1c Extra3D engine data and mesh fit renderer batch", ok, detail);
+  }
+
+  // C1d: full throttle spools the propeller and makes the Extra climb, with
+  // finite state and no crash during the measured climb.
+  {
+    const int extra = 4;
+    Terrain t;
+    t.SetStyle(3);  // flat Field, clear air
+    World w;
+    w.terrain = &t;
+    w.turbulence = 0.0f;
+    Vec3 site, uphill;
+    t.LaunchSite(&site, &uphill);
+    w.wind = uphill * 6.0f;
+    const Vec3 p(site.x, site.y, site.z + t.Style().launchAgl);
+    const Vec3 heading(-w.wind.x, -w.wind.y, 0.0f);
+    const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(heading.y, heading.x));
+    Glider g;
+    g.Init(PlaneDef(extra), p, rot);
+    g.SetYawDamper(1.0f);
+    float ch[10] = {0};
+    ch[3] = 1.0f;  // full throttle
+    g.SetControls(ch);
+    g.Relaunch(p, rot, PlaneInfo(extra).launchSpeed);
+    const float z0 = g.Body().pos.z;
+    float maxZ = z0, maxThrust = 0.0f, maxRpm = 0.0f;
+    bool finite = true, crashed = false;
+    for (int i = 1; i <= 500; ++i) {
+      g.Update(1.0f / 100.0f, w);
+      maxZ = fmaxf(maxZ, g.Body().pos.z);
+      maxThrust = fmaxf(maxThrust, g.EngineThrust());
+      maxRpm = fmaxf(maxRpm, g.EngineRpm());
+      finite = finite && isfinite(g.Body().pos.x) && isfinite(g.Body().pos.z) &&
+               isfinite(g.Speed()) && isfinite(g.EngineRpm());
+      if (g.Crashed()) {
+        crashed = true;
+        break;
+      }
+    }
+    snprintf(buf, sizeof buf, "climb %.1f m in 5 s, rpm %.0f, thrust %.1f N, finite %d, crash %d",
+             maxZ - z0, maxRpm, maxThrust, (int)finite, (int)crashed);
+    Check("C1d Extra3D throttle spools and climbs",
+          !crashed && finite && maxZ > z0 + 5.0f && maxThrust > 5.0f && maxRpm > 3000.0f, buf);
+  }
 
   // C8: the flat photofield site is a thermal site - centred in a core, a glider
   // gains height, which is what replaces the ridge it does not have.
@@ -280,30 +355,31 @@ int main() {
           locked >= 1 && allPhoto && !ViewLockedForScenery(0), buf);
   }
 
-  // C13: the heightfield photofield stands where the photograph was taken. The
-  // eye must be PicaSim's cameraPos height (the photo is a sphere around that
-  // point), the ground must be a real slope there, and off the heightfield the
-  // site must fall back to the plain instead of ending in a cliff.
+  // C13: every heightfield photofield stands where its photograph was taken.
+  // The eye must be the camera height (the photo is a sphere around that point),
+  // the ground must be a real heightfield there, and off the heightfield the
+  // site must fall back to its plain height (0 for MtnPhoto, -100 for Flatland)
+  // instead of ending in a cliff.
   {
-    Terrain t;
-    int photo = -1;
-    for (int s = 0; s != Terrain::kStyleCount; ++s)
-      if (Terrain::StyleAt(s).photoHeightfield) photo = s;
-    bool ok = photo >= 0;
-    char detail[160] = "no heightfield scenery";
-    if (ok) {
-      t.SetStyle(photo);
+    bool ok = true;
+    int photoCount = 0;
+    char detail[200] = "no heightfield scenery";
+    for (int s = 0; s != Terrain::kStyleCount; ++s) {
+      const TerrainStyle& style = Terrain::StyleAt(s);
+      if (!style.photoHeightfield) continue;
+      ++photoCount;
+      Terrain t;
+      t.SetStyle(s);
       const Vec3 cam = t.PhotoCamera();
       const float ground = t.Height(cam.x, cam.y);
       Vec3 site, uphill;
       t.LaunchSite(&site, &uphill);
-      // Panorama.xml puts the camera 2 m above the ground. The table is one
-      // sample per 20 m, so the bilinear read can be a little low - what has to
-      // hold is that the pilot really stands on this slope, not above it.
+      // Panorama.xml puts the camera above the ground. The table is one sample
+      // per 20 m, so the bilinear read can be a little low - what has to hold is
+      // that the pilot really stands on this surface, not above it.
       const bool eyeOk = (cam.z - ground) > 0.5f && (cam.z - ground) < 8.0f;
       const bool siteOk = fabsf(site.x - cam.x) < 0.01f && fabsf(site.y - cam.y) < 0.01f &&
                           fabsf(site.z - cam.z) < 0.01f;
-      // The panorama's peaks are over 100 m; the plain is at 0.
       bool peak = false;
       for (int i = 0; i != 254 && !peak; ++i) {
         const float th = i * 6.2831853f / 256.0f;
@@ -311,12 +387,21 @@ int main() {
           if (t.Height(cam.x + cosf(th) * r, cam.y + sinf(th) * r) > 100.0f) peak = true;
       }
       const float off = t.Height(cam.x + 2000.0f, cam.y);
-      const bool plain = off == 0.0f;
-      ok = eyeOk && siteOk && peak && plain;
-      snprintf(detail, sizeof detail, "ground %.1f m below the eye %.1f, peak %s, off-map %.1f",
-               cam.z - ground, cam.z, peak ? "yes" : "NO", off);
+      const float wantPlain = style.photo == 4 ? -100.0f : 0.0f;
+      const bool plain = fabsf(off - wantPlain) < 0.01f;
+      if (!(eyeOk && siteOk && peak && plain)) {
+        ok = false;
+        snprintf(detail, sizeof detail,
+                 "%s: ground %.1f m below eye %.1f, peak %s, off-map %.1f (want %.1f)",
+                 style.name, cam.z - ground, cam.z, peak ? "yes" : "NO", off, wantPlain);
+      } else if (photoCount == 1) {
+        snprintf(detail, sizeof detail, "%s: ground %.1f m below eye %.1f, peak yes, off-map %.1f",
+                 style.name, cam.z - ground, cam.z, off);
+      }
     }
-    Check("C13 heightfield photofield is the photo's camera point", ok, detail);
+    if (photoCount == 0) ok = false;
+    if (ok) snprintf(detail, sizeof detail, "%d heightfield photo sites pinned to camera", photoCount);
+    Check("C13 heightfield photofields are at the photo camera point", ok, detail);
   }
 
   // C14: the photograph and the heightfield share one azimuth frame. Bake both
@@ -330,9 +415,9 @@ int main() {
     Terrain t;
     int photo = -1;
     for (int s = 0; s != Terrain::kStyleCount; ++s)
-      if (Terrain::StyleAt(s).photoHeightfield) photo = s;
+      if (Terrain::StyleAt(s).photo == 3) photo = s;
     bool ok = false;
-    char detail[200] = "no heightfield scenery";
+    char detail[200] = "no Mountains heightfield scenery";
     if (photo >= 0) {
       t.SetStyle(photo);
       const int W = pica_ds_photo::kPanW, H = pica_ds_photo::kPanH;
@@ -519,9 +604,9 @@ int main() {
   Terrain t;
   int photo = -1;
   for (int s = 0; s != Terrain::kStyleCount; ++s)
-    if (Terrain::StyleAt(s).photoHeightfield) photo = s;
+    if (Terrain::StyleAt(s).photo == 3) photo = s;
   bool ok = false;
-  char detail[200] = "no heightfield scenery";
+  char detail[200] = "no Mountains heightfield scenery";
   if (photo >= 0) {
     t.SetStyle(photo);
     Vec3 site, uphill;
@@ -564,6 +649,195 @@ int main() {
   Check("C15 the hillside is what the glider hits", ok, detail);
   }
 
+  // C15b: Flatland metadata and heightfield. The panorama is the 512x256 bake
+  // of the six /1 faces, the collision ground is the 129x129 20 m table, and
+  // the site pins the eye to Flatland's own camera point while its wind comes
+  // from due north (bearing 360 = the XML's 0, since 0 is "derive" here).
+  {
+    int flat = -1;
+    for (int s = 0; s != Terrain::kStyleCount; ++s)
+      if (Terrain::StyleAt(s).photo == 4) flat = s;
+    bool ok = flat >= 0;
+    char detail[240] = "Flatland style missing";
+    if (ok) {
+      Terrain t;
+      t.SetStyle(flat);
+      const TerrainStyle& st = t.Style();
+      const Vec3 cam = t.PhotoCamera();
+      Vec3 site, uphill;
+      t.LaunchSite(&site, &uphill);
+      const Vec3 eye = t.PilotStand();
+      const float ground = t.Height(cam.x, cam.y);
+      const Vec3 wind = t.WindDirection();
+      const float off = t.Height(cam.x + 4000.0f, cam.y);
+      const bool style = st.photo == 4 && st.photoHeightfield && st.pilotOnly && st.flatGround;
+      const bool pano = pica_flatland_photo::kPanW == 512 && pica_flatland_photo::kPanH == 256 &&
+                        pica_flatland_height::kSize == 129;
+      const bool camOk = fabsf(cam.x + 80.0f) < 0.01f && fabsf(cam.y + 240.0f) < 0.01f &&
+                         fabsf(cam.z - 113.11f) < 0.01f;
+      const bool placeOk = fabsf(ground - 111.3f) < 0.4f && cam.z - ground > 1.0f &&
+                           cam.z - ground < 3.0f && fabsf(site.x - cam.x) < 0.01f &&
+                           fabsf(site.y - cam.y) < 0.01f && fabsf(site.z - cam.z) < 0.01f &&
+                           fabsf(eye.x - cam.x) < 0.01f && fabsf(eye.y - cam.y) < 0.01f &&
+                           fabsf(eye.z - cam.z) < 0.01f;
+      const bool windOk = wind.x < -0.99f && fabsf(wind.y) < 0.02f;
+      const bool plainOk = fabsf(off + 100.0f) < 0.01f;
+      ok = style && pano && camOk && placeOk && windOk && plainOk;
+      snprintf(detail, sizeof detail,
+               "style %d pano %d cam %.1f %.1f %.1f ground %.1f wind %.2f %.2f plain %.1f",
+               (int)style, (int)pano, cam.x, cam.y, cam.z, ground, wind.x, wind.y, off);
+    }
+    Check("C15b Flatland photo style, camera, heightfield, wind", ok, detail);
+  }
+
+  // C15c: Flatland's baked photograph shares the azimuth frame of its
+  // heightfield. Compare the photo skyline against a raycast of the raw
+  // Flatland.raw heightfield: the best normal rotation must be the declared
+  // -90 degrees (PicaSim Skybox::SetOffset) and clearly beat mirroring.
+  {
+    int flat = -1;
+    for (int s = 0; s != Terrain::kStyleCount; ++s)
+      if (Terrain::StyleAt(s).photo == 4) flat = s;
+    bool ok = false;
+    char detail[240] = "Flatland style missing";
+    if (flat >= 0) {
+      const int W = pica_flatland_photo::kPanW, H = pica_flatland_photo::kPanH;
+      static float photoEl[pica_flatland_photo::kPanW];
+      static float demEl[pica_flatland_photo::kPanW];
+      static float medBuf[pica_flatland_photo::kPanW];
+      static uint8_t cov[pica_flatland_photo::kPanW];
+      for (int a = 0; a != W; ++a) {
+        int row = H, run = 0;
+        for (int e = 0; e != H; ++e) {
+          const uint16_t c = pica_flatland_photo::kPalette[pica_flatland_photo::kCells[e][a]];
+          const int r = ((c >> 11) & 31) * 255 / 31;
+          const int g = ((c >> 5) & 63) * 255 / 63;
+          const int b = (c & 31) * 255 / 31;
+          const float lum = (r + g + b) / 3.0f;
+          const bool terrain = (b < g - 2 && b < 220) || (lum < 70.0f && b <= g + 8);
+          run = terrain ? run + 1 : 0;
+          if (run == 10) {
+            row = e - 9;
+            break;
+          }
+        }
+        photoEl[a] = 1.5707963f - 3.14159265f * ((float)row + 0.5f) / (float)H;
+      }
+      const int NX = 513;
+      const float DX = 5.0f, MINZ = -8.38f, MAXZ = 609.42f;
+      const float CAMX = 1200.0f, CAMY = 1040.0f, CAMZ = 113.11f;
+      const float SIZE = (float)(NX - 1) * DX;
+      static float hraw[NX * NX];
+      bool rawOk = false;
+      {
+        static uint16_t raw[NX * NX];
+        FILE* f = fopen("vendor/picasim/data/SystemData/Panoramas/Flatland/Flatland.raw", "rb");
+        if (!f) f = fopen("../vendor/picasim/data/SystemData/Panoramas/Flatland/Flatland.raw", "rb");
+        if (f) {
+          rawOk = fread(raw, sizeof(uint16_t), (size_t)NX * NX, f) == (size_t)NX * NX;
+          fclose(f);
+        }
+        if (rawOk)
+          for (int i = 0; i != NX * NX; ++i)
+            hraw[i] = MINZ + (float)raw[i] / 65535.0f * (MAXZ - MINZ);
+      }
+      if (rawOk) {
+        float steps[420];
+        int nSteps = 0;
+        for (float r = 2.0f; r < 600.0f && nSteps < 300; r += 2.0f) steps[nSteps++] = r;
+        const int nFar = 80;
+        const float ratio = powf(3000.0f / 600.0f, 1.0f / (float)(nFar - 1));
+        float rr = 600.0f;
+        for (int i = 0; i != nFar && nSteps < 420; ++i) {
+          steps[nSteps++] = rr;
+          rr *= ratio;
+        }
+        for (int a = 0; a != W; ++a) {
+          const float th = -3.14159265f + ((float)a + 0.5f) * 6.2831853f / (float)W;
+          const float ca = cosf(th), sa = sinf(th);
+          float best = -1.6f, peak = 0.0f, exitDist = 0.0f;
+          bool any = false;
+          for (int k = 0; k != nSteps; ++k) {
+            const float r = steps[k];
+            const float x = CAMX + ca * r, y = CAMY + sa * r;
+            if (!(x > 0.0f && x < SIZE && y > 0.0f && y < SIZE)) break;
+            any = true;
+            exitDist = r;
+            float gx = x / DX, gy = y / DX;
+            if (gx > (float)(NX - 1) - 0.001f) gx = (float)(NX - 1) - 0.001f;
+            if (gy > (float)(NX - 1) - 0.001f) gy = (float)(NX - 1) - 0.001f;
+            const int x0 = (int)gx, y0 = (int)gy;
+            const float fx = gx - (float)x0, fy = gy - (float)y0;
+            const float h0 = hraw[y0 * NX + x0], h1 = hraw[y0 * NX + x0 + 1];
+            const float h2 = hraw[(y0 + 1) * NX + x0], h3 = hraw[(y0 + 1) * NX + x0 + 1];
+            const float hh = h0 * (1 - fx) * (1 - fy) + h1 * fx * (1 - fy) +
+                             h2 * (1 - fx) * fy + h3 * fx * fy;
+            const float el = atan2f(hh - CAMZ, r);
+            if (el > best) {
+              best = el;
+              peak = r;
+            }
+          }
+          demEl[a] = best;
+          cov[a] = any && (peak + 100.0f < exitDist) && (exitDist > 650.0f);
+        }
+      }
+      int usable = 0;
+      for (int a = 0; a != W; ++a)
+        if (cov[a]) ++usable;
+      const float declared = Terrain::StyleAt(flat).photoAzOffset * 57.2958f;
+      float bestNormalErr = 9.9f, bestMirrorErr = 9.9f, declaredErr = 9.9f;
+      int bestNormalDeg = 0;
+      if (rawOk && usable > W / 2) {
+        for (int deg = -180; deg < 180; ++deg) {
+          const int sh = (int)lroundf((float)deg / (360.0f / (float)W));
+          int n = 0;
+          for (int i = 0; i != W; ++i) {
+            if (!cov[i]) continue;
+            int idx = (i + sh) % W;
+            if (idx < 0) idx += W;
+            medBuf[n++] = fabsf(demEl[i] - photoEl[idx]);
+          }
+          std::sort(medBuf, medBuf + n);
+          const float med = medBuf[n / 2];
+          if (med < bestNormalErr) {
+            bestNormalErr = med;
+            bestNormalDeg = deg;
+          }
+          n = 0;
+          for (int i = 0; i != W; ++i) {
+            if (!cov[i]) continue;
+            int idx = (i + sh) % W;
+            if (idx < 0) idx += W;
+            medBuf[n++] = fabsf(demEl[i] - photoEl[W - 1 - idx]);
+          }
+          std::sort(medBuf, medBuf + n);
+          const float medM = medBuf[n / 2];
+          if (medM < bestMirrorErr) bestMirrorErr = medM;
+        }
+        const int dsh = (int)lroundf(declared / (360.0f / (float)W));
+        int n = 0;
+        for (int i = 0; i != W; ++i) {
+          if (!cov[i]) continue;
+          int idx = (i + dsh) % W;
+          if (idx < 0) idx += W;
+          medBuf[n++] = fabsf(demEl[i] - photoEl[idx]);
+        }
+        std::sort(medBuf, medBuf + n);
+        declaredErr = medBuf[n / 2];
+        ok = fabsf((float)bestNormalDeg - declared) <= 1.0f &&
+             declaredErr <= bestNormalErr * 1.10f && bestMirrorErr >= declaredErr * 1.25f;
+        snprintf(detail, sizeof detail,
+                 "usable %d/%d; normal best %+d (%.3f deg), declared %.0f (%.3f), mirror best %.3f",
+                 usable, W, bestNormalDeg, bestNormalErr * 57.2958f, declared,
+                 declaredErr * 57.2958f, bestMirrorErr * 57.2958f);
+      } else {
+        snprintf(detail, sizeof detail, "rawOk %d usable %d/%d", (int)rawOk, usable, W);
+      }
+    }
+    Check("C15c Flatland photo and heightfield share an azimuth frame", ok, detail);
+  }
+
   // C2: variants differ where it matters.'
   const GliderDef& base = PlaneDef(0);
   const GliderDef& ridge = PlaneDef(1);
@@ -587,18 +861,22 @@ int main() {
     float gx, gy;
     t.Gradient(site.x, site.y, &gx, &gy);
     const float slope = atan2f(sqrtf(gx * gx + gy * gy), 1.0f) * 57.2958f;
+    // The heightfield photofields launch from the photograph's own camera
+    // point on a real slope or plateau: high above the plain, and tilted on
+    // Mountains but nearly flat on Flatland.
+    if (Terrain::StyleAt(s).photoHeightfield) {
+      if (Terrain::StyleAt(s).flatGround) {
+        if (site.z < 60.0f || slope > 3.0f) steep = false;
+      } else if (site.z < 60.0f || slope < 12.0f || slope > 45.0f) {
+        steep = false;
+      }
+      printf("  %-7s launch %.1f m high, slope %.1f deg (heightfield)\n",
+             Terrain::StyleAt(s).name, site.z, slope);
+      continue;
+    }
     // A flat photofield site is meant to be flat: its lift comes from thermals.
     if (Terrain::StyleAt(s).flatGround) {
       if (site.z > 1.0f || slope > 1.0f) steep = false;
-      continue;
-    }
-    // The heightfield photofield launches from the photograph's own camera
-    // point on a real 22 degree face, not from an analytic ridge: it has to be
-    // high up and tilted, but it is not the same Gaussian shape.
-    if (Terrain::StyleAt(s).photoHeightfield) {
-      if (site.z < 60.0f || slope < 12.0f || slope > 45.0f) steep = false;
-      printf("  %-7s launch %.1f m high, slope %.1f deg (heightfield)\n",
-             Terrain::StyleAt(s).name, site.z, slope);
       continue;
     }
     if (site.z < 20.0f || slope < 25.0f) steep = false;
@@ -620,10 +898,12 @@ int main() {
             b.Style().skyTop != c.Style().skyTop,
         buf);
 
-  // C3b: the pilot's ground eye stands on the ridge crest for analytic sites;
+  // C3b: the pilot's ground eye stands forward on the upper slope for analytic
+  // sites, with clear line of sight to the forward/downward flight corridor;
   // a heightfield photofield stays pinned to its photograph's camera point.
   {
     bool pilotOk = true;
+    bool losOk = true;
     for (int s = 0; s != Terrain::kStyleCount; ++s) {
       Terrain t;
       t.SetStyle(s);
@@ -635,14 +915,37 @@ int main() {
             fabsf(ps.z - pc.z) > 0.01f)
           pilotOk = false;
       } else {
-        const float ground = t.Height(0.0f, 0.0f);
-        if (fabsf(ps.x) > 0.01f || fabsf(ps.y) > 0.01f ||
+        const float eyeX = 0.40f * st.scaleX;
+        const float ground = t.Height(eyeX, 0.0f);
+        if (fabsf(ps.x - eyeX) > 0.01f || fabsf(ps.y) > 0.01f ||
             fabsf(ps.z - (ground + 1.65f)) > 0.01f)
           pilotOk = false;
-        if (st.height > 1.0f && ps.z < st.height * 0.98f) pilotOk = false;
+        if (st.height > 1.0f && ps.z < st.height * 0.80f) pilotOk = false;
+
+        // The steeper forward slope must not block the view of the glider
+        // flying away and down from the launch point.
+        Vec3 site, uphill;
+        t.LaunchSite(&site, &uphill);
+        const float ahead[3] = {20.0f, 50.0f, 100.0f};
+        const float above[2] = {5.0f, 15.0f};
+        for (int ai = 0; ai != 3; ++ai) {
+          const float tx = site.x + ahead[ai];
+          for (int zi = 0; zi != 2; ++zi) {
+            const float tz = t.Height(tx, 0.0f) + above[zi];
+            for (int k = 1; k != 32; ++k) {
+              const float f = (float)k / 32.0f;
+              const float lx = ps.x + (tx - ps.x) * f;
+              const float lz = ps.z + (tz - ps.z) * f;
+              if (t.Height(lx, 0.0f) >= lz) losOk = false;
+            }
+          }
+        }
       }
     }
-    Check("C3b pilot eye on ridge crest (photos pinned)", pilotOk, "");
+    snprintf(buf, sizeof buf, "pilot eye %s, forward line of sight %s",
+             pilotOk ? "ok" : "bad", losOk ? "clear" : "blocked");
+    Check("C3b pilot eye forward with clear forward view (photos pinned)",
+          pilotOk && losOk, buf);
   }
 
   // C3c: the glider shadow footprint is a terrain-following ellipse, not a
@@ -688,51 +991,49 @@ int main() {
   const bool planeCycled = (action & kMenuPlane) != 0 && s.plane == 1;
   action = menu.Touch(150, Row(1), &s, &consumed);  // VIEW
   const bool viewCycled = (action & kMenuView) != 0 && s.view == 1;
-  action = menu.Touch(150, Row(2), &s, &consumed);  // ATTITUDE (PIP)
-  const bool pipCycled = (action & kMenuPip) != 0 && s.pip == 1;  // 0 = on, so one tap = off
+  action = menu.Touch(150, Row(2), &s, &consumed);  // LENS (Auto -> Off)
+  const bool lensCycled = (action & kMenuLens) != 0 && s.lens == kLensOff;
   action = menu.Touch(150, Row(3), &s, &consumed);  // HUD
   const bool hudCycled = (action & kMenuHud) != 0 && s.hud == 1;
-  action = menu.Touch(150, Row(4), &s, &consumed);  // MAG
-  const bool magCycled = (action & kMenuMag) != 0 && s.mag == 1;
-  menu.Touch(150, Row(5), &s, &consumed);  // SCENERY
-  menu.Touch(150, Row(6), &s, &consumed);  // WIND
-  menu.Touch(150, Row(7), &s, &consumed);  // TURBULENCE
-  menu.ScrollBy(1);
-  menu.Touch(150, Row(7), &s, &consumed);  // EXPO at scroll 1 slot 7 = row 8
+  menu.Touch(150, Row(4), &s, &consumed);  // SCENERY
+  menu.Touch(150, Row(5), &s, &consumed);  // WIND
+  menu.Touch(150, Row(6), &s, &consumed);  // TURBULENCE
+  menu.Touch(150, Row(7), &s, &consumed);  // EXPO
   const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
-  // Scroll down to the bottom so RADIO is at slot 7.
+  // Scroll down one row so RADIO (row 8) is at slot 7.
   menu.ScrollBy(1);
-  const bool scrolled = menu.Scroll() == MenuLayout::kMaxScroll && menu.Scroll() == 2;
+  const bool scrolled = menu.Scroll() == MenuLayout::kMaxScroll && menu.Scroll() == 1;
   action = menu.Touch(150, Row(7), &s, &consumed);  // RADIO opens a page
   const bool radioRow = (action & kMenuRadio) != 0;
   action = menu.Touch(resetX, footerY, &s, &consumed);  // fixed footer RESET
-  const bool reset = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0 && s.mag == 0 &&
+  const bool reset = s.plane == 0 && s.view == 0 && s.lens == kLensAuto && s.hud == 0 &&
                      s.scenery == 0 && s.wind == 2 && s.turbulence == 1 && s.expo == 1 &&
-                     (action & kMenuReset) && menu.Scroll() == 2;
+                     (action & kMenuReset) && menu.Scroll() == 1;
   menu.Touch(resumeX, footerY, &s, &consumed);  // fixed footer RESUME
   const bool closed = !menu.IsOpen();
-  // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0, HUD 0 -> 1 -> 0, MAG 0 -> 1 -> 0.
+  // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0, lens Auto -> Off -> PIP ->
+  // MAG -> Auto, HUD 0 -> 1 -> 0.
   menu.SetOpen(true);
   s.plane = 0;
   s.view = 0;
+  s.lens = kLensAuto;
   s.hud = 0;
-  s.mag = 0;
   for (int k = 0; k != PlaneCount(); ++k) menu.Touch(150, Row(0), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
-  menu.Touch(150, Row(2), &s, &consumed);
-  menu.Touch(150, Row(2), &s, &consumed);
+  menu.Touch(150, Row(2), &s, &consumed);  // Off
+  menu.Touch(150, Row(2), &s, &consumed);  // PIP
+  menu.Touch(150, Row(2), &s, &consumed);  // MAG
+  menu.Touch(150, Row(2), &s, &consumed);  // Auto
   menu.Touch(150, Row(3), &s, &consumed);
   menu.Touch(150, Row(3), &s, &consumed);
-  menu.Touch(150, Row(4), &s, &consumed);
-  menu.Touch(150, Row(4), &s, &consumed);
-  const bool wrapped = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0 && s.mag == 0;
+  const bool wrapped = s.plane == 0 && s.view == 0 && s.lens == kLensAuto && s.hud == 0;
   snprintf(buf, sizeof buf,
-           "open %d plane %d view %d pip %d hud %d mag %d all %d scroll %d radio %d reset %d close %d wrap %d",
-           opened, planeCycled, viewCycled, pipCycled, hudCycled, magCycled, allCycled, scrolled,
+           "open %d plane %d view %d lens %d hud %d all %d scroll %d radio %d reset %d close %d wrap %d",
+           opened, planeCycled, viewCycled, lensCycled, hudCycled, allCycled, scrolled,
            radioRow, reset, closed, wrapped);
   Check("C5 menu opens, cycles, scrolls, resets, closes, wraps",
-        opened && planeCycled && viewCycled && pipCycled && hudCycled && magCycled && allCycled &&
+        opened && planeCycled && viewCycled && lensCycled && hudCycled && allCycled &&
             scrolled && radioRow && reset && closed && wrapped,
         buf);
 
@@ -792,6 +1093,22 @@ int main() {
           buf);
   }
 
+  // C5e: PIP and MAG are mutually exclusive in every LENS mode; Auto shows
+  // PIP normally and swaps to MAG only when the model is small.
+  {
+    const bool off = LensDisplayFor(kLensOff, false) == kLensDisplayNone &&
+                     LensDisplayFor(kLensOff, true) == kLensDisplayNone;
+    const bool pip = LensDisplayFor(kLensPip, false) == kLensDisplayPip &&
+                     LensDisplayFor(kLensPip, true) == kLensDisplayPip;
+    const bool mag = LensDisplayFor(kLensMag, false) == kLensDisplayNone &&
+                     LensDisplayFor(kLensMag, true) == kLensDisplayMag;
+    const bool autoMode = LensDisplayFor(kLensAuto, false) == kLensDisplayPip &&
+                          LensDisplayFor(kLensAuto, true) == kLensDisplayMag;
+    snprintf(buf, sizeof buf, "off %d pip %d mag %d auto %d", (int)off, (int)pip, (int)mag,
+             (int)autoMode);
+    Check("C5e LENS modes are mutually exclusive", off && pip && mag && autoMode, buf);
+  }
+
   // C5c: pressing RESET in the main menu restores flight settings only. The
   // radio setup (order preset, channels, invert, trim) is a separate object
   // and must be untouched; a named preset reloads its channel table.
@@ -815,14 +1132,13 @@ int main() {
     ss.turbulence = 2;
     ss.expo = 2;
     ss.view = 1;
-    ss.pip = 1;
+    ss.lens = kLensOff;
     ss.hud = 1;
-    ss.mag = 1;
     bool c = false;
     const int act = m.Touch(resetX, footerY, &ss, &c);  // fixed footer RESET
     const bool flightReset = (act & kMenuReset) && ss.plane == 0 && ss.scenery == 0 &&
                              ss.wind == 2 && ss.turbulence == 1 && ss.expo == 1 &&
-                             ss.view == 0 && ss.pip == 0 && ss.hud == 0 && ss.mag == 0;
+                             ss.view == 0 && ss.lens == kLensAuto && ss.hud == 0;
     const bool radioIntact = rr.order == kRadioOrderAETR && rr.ch[0] == 0 && rr.ch[1] == 1 &&
                              rr.ch[2] == 3 && rr.ch[3] == 2 && rr.inv[0] == 1 && rr.inv[1] == 0 &&
                              rr.inv[2] == 1 && rr.inv[3] == 0 && rr.trim[0] == 12 &&

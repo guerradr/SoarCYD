@@ -24,7 +24,8 @@ struct TerrainStyle {
   uint16_t skyTop, skyHorizon, haze;
   // Backdrop panorama: 0 = none (the analytic skyline), 1 = the procedural
   // palette panorama of the flat field, 2 = PicaSim's Mountains heightfield
-  // strip, 3 = PicaSim's MountainsDynamicSoaring photographic cubemap.
+  // strip, 3 = PicaSim's MountainsDynamicSoaring photographic cubemap,
+  // 4 = PicaSim's Flatland photographic cubemap.
   uint8_t photo;
   // Flat ground: no ridge to draw, so the mesh is skipped and the backdrop
   // gradient paints the ground (a mesh would only show fog facets).
@@ -56,7 +57,7 @@ struct TerrainStyle {
 
 class Terrain {
  public:
-  static const int kStyleCount = 6;
+  static const int kStyleCount = 7;
   static const TerrainStyle& StyleAt(int index);
 
   void SetStyle(int index);
@@ -85,8 +86,9 @@ class Terrain {
   Vec3 WindDirection() const;
   // A launch spot on the windward slope, and the uphill direction there.
   void LaunchSite(Vec3* pos, Vec3* uphill) const;
-  // Where the pilot's ground eye stands: on the ridge crest for analytic
-  // slopes, or at the photograph's own camera point for a heightfield photo.
+  // Where the pilot's ground eye stands: on the upper forward slope for
+  // analytic sites, or at the photograph's own camera point for a heightfield
+  // photo.
   Vec3 PilotStand() const;
 
   // Draws the hill mesh (and a few trees) as seen from the camera.

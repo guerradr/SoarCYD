@@ -262,6 +262,11 @@ void Glider::Init(const GliderDef& def, const Vec3& pos, const Mat3& rot) {
   body_.force = Vec3();
   body_.torque = Vec3();
   crashed_ = false;
+  elevatorTrim_ = def.elevatorTrim;
+  engineOmega_ = 0.0f;
+  engineAngle_ = 0.0f;
+  engineThrottle_ = 0.0f;
+  engineThrust_ = 0.0f;
   for (int i = 0; i != def.numPanels; ++i) {
     panels_[i] = PanelState();
     panels_[i].tm = def.panels[i].offset * body_.TM();
@@ -283,6 +288,10 @@ void Glider::Relaunch(const Vec3& pos, const Mat3& rot, float speed) {
   body_.force = Vec3();
   body_.torque = Vec3();
   crashed_ = false;
+  engineOmega_ = 0.0f;
+  engineAngle_ = 0.0f;
+  engineThrottle_ = 0.0f;
+  engineThrust_ = 0.0f;
   for (int i = 0; i != def_->numPanels; ++i) {
     panels_[i] = PanelState();
     panels_[i].tm = def_->panels[i].offset * body_.TM();
@@ -302,6 +311,10 @@ void Glider::Update(float dt, const World& world) {
 
     // Gravity.
     body_.ApplyForceAt(Vec3(0, 0, -9.81f * body_.mass), body_.pos);
+
+    // Propeller engine (PicaSim PropellerEngine ring model); disabled when
+    // maxTorque is zero, so all unpowered gliders are unchanged.
+    if (def_->engine.maxTorque > 0.0f) ApplyEngine(dt, world, airDensity);
 
     // Yaw damper / virtual rudder. A crosswind turns an undamped model instead
     // of pushing it sideways; this cancels the sideslip that causes that turn
@@ -368,6 +381,109 @@ void Glider::Update(float dt, const World& world) {
 }
 
 //==============================================================================
+// PicaSim PropellerEngine::UpdatePrePhysics (ring blade-element model plus
+// throttle spool and motor torque limit). The radio's throttle channel is -1
+// at idle and +1 at full, so it is remapped to PicaSim's 0..1 engine control.
+void Glider::ApplyEngine(float dt, const World& world, float airDensity) {
+  const GEngineDef& e = def_->engine;
+  engineThrust_ = 0.0f;
+  if (e.maxTorque <= 0.0f || e.maxOmega <= 0.0f || e.inertia <= 0.0f || e.numBlades == 0 ||
+      e.radius <= 0.0f || e.bladeChord <= 0.0f) {
+    return;
+  }
+
+  const int channel = e.controlChannel < 10 ? (int)e.controlChannel : 3;
+  const float throttleIn = ClampToRange((channels_[channel] + 1.0f) * 0.5f, 0.0f, 1.0f);
+  const float exp = e.controlExp > 0.0f ? e.controlExp : 1.0f;
+  const float target = Pow(throttleIn, exp);
+  const float maxDelta = e.controlRate > 0.0f ? e.controlRate * dt : 1.0f;
+  if (target > engineThrottle_)
+    engineThrottle_ += Minimum(target - engineThrottle_, maxDelta);
+  else
+    engineThrottle_ -= Minimum(engineThrottle_ - target, maxDelta);
+  engineThrottle_ = ClampToRange(engineThrottle_, 0.0f, 1.0f);
+
+  const Vec3 thrustDir = body_.rot.RowX();
+  const Vec3 enginePos = body_.pos + body_.rot.RotateVec(e.position);
+  const Vec3 engineVel = body_.VelAtPoint(enginePos);
+  const Vec3 wind = world.WindAt(enginePos);
+  const float v0 = (engineVel - wind).Dot(thrustDir);
+  const float radius = e.radius;
+  const float aspectRatio = radius / e.bladeChord;
+  const float clPerRadian = e.clPerDegree * (180.0f / PI);
+  const float stallHigh = e.stallAngleDeg * PI / 180.0f;
+  const float stallRange = 5.0f * PI / 180.0f;
+  float propAeroForce = 0.0f;
+  float propAeroTorque = 0.0f;
+  const int numRings = 4;
+  const float dR = radius / (float)numRings;
+  for (int ring = 0; ring != numRings; ++ring) {
+    const float r = ((float)ring + 0.5f) * radius / (float)numRings;
+    const float bladeAngle = Atan2(e.pitch, 2.0f * PI * r);
+    const float bladeSpeed = engineOmega_ * r;
+    const float airSpeedSq = Square(bladeSpeed) + Square(v0);
+    const float airflowAngle = -Atan2(v0, bladeSpeed);
+    const float alpha = bladeAngle + airflowAngle;
+    float CL = e.cl0 + clPerRadian * alpha;
+    const float CDInduced = CL * CL * e.cdInduced / (PI * aspectRatio);
+    float CD = e.cd0 + CDInduced;
+    float separated = 0.0f;
+    if (alpha > stallHigh)
+      separated = Minimum((alpha - stallHigh) / stallRange, 1.0f);
+    else if (alpha < -stallHigh)
+      separated = Minimum(-(alpha + stallHigh) / stallRange, 1.0f);
+    if (separated > 0.0f) {
+      const float sinTwice = Sin(2.0f * alpha);
+      const float sinA = Sin(alpha);
+      CL = CL * (1.0f - separated) + separated * 1.1f * sinTwice;
+      CD = CD * (1.0f - separated) + separated * fabsf(1.5f * sinA);
+    }
+    const float dynamicPressure = 0.5f * airDensity * airSpeedSq;
+    const float effectiveArea = e.bladeChord * dR;
+    const float liftForce = effectiveArea * dynamicPressure * CL;
+    const float dragForce = effectiveArea * dynamicPressure * CD;
+    const float cosA = Cos(airflowAngle);
+    const float sinA = Sin(airflowAngle);
+    const float drivingForce = liftForce * cosA + dragForce * sinA;
+    const float spinForce = -dragForce * cosA + liftForce * sinA;
+    propAeroForce += drivingForce;
+    propAeroTorque -= spinForce * r;
+  }
+  propAeroForce *= (float)e.numBlades;
+  propAeroTorque *= (float)e.numBlades;
+
+  float engineTorque = 0.0f;
+  const float speedFrac = engineOmega_ / e.maxOmega;
+  if (speedFrac < engineThrottle_) {
+    const float delta = ClampToRange(engineThrottle_ - speedFrac, -1.0f, 1.0f);
+    engineTorque = e.maxTorque * delta * 5.0f;
+  }
+  float frictionTorque = e.frictionTorque;
+  if (dt > 0.0f) {
+    const float maxFriction = fabsf(engineOmega_) * e.inertia / dt;
+    if (frictionTorque > maxFriction) frictionTorque = maxFriction;
+    if (engineTorque > 0.0f) {
+      const float required = engineThrottle_ * e.maxOmega - engineOmega_;
+      const float maxEngine = required * e.inertia / dt;
+      if (engineTorque > maxEngine) engineTorque = maxEngine;
+    }
+  }
+  engineTorque += speedFrac > 0.0f ? -frictionTorque : frictionTorque;
+  const float propTorque = engineTorque - propAeroTorque;
+  engineOmega_ += (propTorque / e.inertia) * dt;
+  if (engineOmega_ < e.minOmega) engineOmega_ = e.minOmega;
+  engineAngle_ += engineOmega_ * dt;
+  if (engineAngle_ > TWO_PI) engineAngle_ -= TWO_PI;
+
+  body_.ApplyForceAt(thrustDir * propAeroForce, enginePos);
+  // The full PicaSim engine also applies the motor reaction torque here.
+  // Without the full prop-damping and gyroscopic terms that torque slowly
+  // rolls this light aerobatic airframe hands-off, so the CYD model keeps the
+  // thrust force and spools the prop but omits the reaction torque.
+  engineThrust_ = propAeroForce;
+}
+
+//==============================================================================
 void Glider::ApplyPanelForces(float dt, const World& world, float airDensity, int i) {
   const GPanelDef& p = def_->panels[i];
   const GAerofoilDef& a = def_->aerofoils[p.aerofoil];
@@ -376,7 +492,7 @@ void Glider::ApplyPanelForces(float dt, const World& world, float airDensity, in
   // --- wing control mixing (Wing::UpdatePrePhysics)
   float control = p.trimControl;
   for (int c = 0; c != AERO_CHANNELS; ++c) {
-    const float ch = c == 1 ? channels_[c] * elevatorScale_ : channels_[c];
+    const float ch = c == 1 ? (channels_[c] + elevatorTrim_) * elevatorScale_ : channels_[c];
     float v = p.ctrlPer[c] * ch + p.ctrlAbs[c] * fabsf(ch);
     if (v > 0.0f) {
       v = (p.ctrlExp[c] == 1.0f ? v : powf(v, p.ctrlExp[c])) * (1.0f + p.ctrlDiff[c]);

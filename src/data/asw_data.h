@@ -347,6 +347,7 @@ static const GliderDef kAsw = {
   {0.1640696, 0.3065672, 0.1083815, 0, 0.0014408, 0},
   kPanels, kAerofoils, kFuselages, 1,
   6, -5, 1.3, 1.5, -1.5, 1,
+  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0}, 0, 0}, 0.0f,
 };
 
 }  // namespace asw_data_ns

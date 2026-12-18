@@ -1,6 +1,5 @@
-// Touch menu: plane, view, attitude window, HUD, magnifier, scenery, wind,
-// turbulence, expo and radio setup in a scrollable list, with a fixed
-// RESET/RESUME footer.
+// Touch menu: plane, view, lens, HUD, scenery, wind, turbulence, expo and
+// radio setup in a scrollable list, with a fixed RESET/RESUME footer.
 // The panel is drawn as renderer overlays, so it composites with the 3D image
 // in the same bands and never flickers. There is no always-drawn SETUP button:
 // a single tap outside the touch-stick circle (which is not a drag) opens it.
@@ -10,6 +9,7 @@
 #include <stdint.h>
 
 #include "../render/renderer.h"
+#include "lens.h"
 
 struct Settings {
   int plane = 0;
@@ -18,9 +18,8 @@ struct Settings {
   int turbulence = 1;  // index into kTurbulenceLevels
   int expo = 1;        // index into kExpoLevels
   int view = 0;        // 0 = chase, 1 = ground pilot eye
-  int pip = 0;         // attitude window (0 = on), independent of the camera
+  int lens = kLensAuto;  // Off / PIP / MAG / Auto, single Pilot-view lens
   int hud = 0;         // HUD overlay (0 = on, 1 = off)
-  int mag = 0;         // centre magnifier for a distant model (0 = on, 1 = off)
 };
 
 extern const float kWindSpeeds[5];
@@ -29,9 +28,8 @@ extern const float kExpoLevels[3];
 extern const char* const kTurbulenceNames[3];
 extern const char* const kExpoNames[3];
 extern const char* const kViewNames[2];
-extern const char* const kPipNames[2];
+extern const char* const kLensNames[4];
 extern const char* const kHudNames[2];
-extern const char* const kMagNames[2];
 
 // Row and panel geometry, shared with the PC tests so a layout change cannot
 // silently break the tap mapping.
@@ -39,7 +37,7 @@ namespace MenuLayout {
 const int kPanelX = 46, kPanelY = 12, kPanelW = 228, kPanelH = 222;
 const int kRowX = 52, kRowY = 32, kRowW = 216, kRowH = 18, kRowStep = 20;
 const int kVisibleRows = 8;
-const int kListRows = 10;  // PLANE .. RADIO (includes MAG)
+const int kListRows = 9;  // PLANE .. RADIO
 const int kMaxScroll = kListRows - kVisibleRows;
 const int kFooterX = 52, kFooterY = 202, kFooterW = 216, kFooterH = 20;
 const int kFooterBtnW = 104;
@@ -57,10 +55,9 @@ enum MenuAction {
   kMenuExpo = 1 << 4,
   kMenuReset = 1 << 5,
   kMenuView = 1 << 6,
-  kMenuPip = 1 << 7,
   kMenuRadio = 1 << 8,  // open the radio setup page
   kMenuHud = 1 << 9,
-  kMenuMag = 1 << 10,
+  kMenuLens = 1 << 10,
 };
 
 class Menu {

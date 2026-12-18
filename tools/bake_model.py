@@ -159,7 +159,12 @@ def main():
     prefix = "kModel"
     if "--prefix" in sys.argv:
         prefix = sys.argv[sys.argv.index("--prefix") + 1]
-    world = [(v[2] * scale, -v[0] * scale, v[1] * scale * height) for v in verts]
+    offset = (0.0, 0.0, 0.0)
+    if "--offset" in sys.argv:
+        i = sys.argv.index("--offset")
+        offset = tuple(float(x) for x in sys.argv[i + 1:i + 4])
+    world = [(v[2] * scale + offset[0], -v[0] * scale + offset[1],
+              v[1] * scale * height + offset[2]) for v in verts]
 
     # Orientation check: the fin is the tall part of the airframe, and the tail
     # has to be behind the centre of mass (x is forward), so the tallest

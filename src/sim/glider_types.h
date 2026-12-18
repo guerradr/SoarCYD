@@ -38,6 +38,18 @@ struct GFuselageDef {
   float mass;
 };
 
+// One powered propeller (PicaSim PropellerEngine). maxTorque == 0 disables it,
+// leaving every glider's physics unchanged.
+struct GEngineDef {
+  float maxTorque, maxOmega, minOmega, frictionTorque;
+  float radius, pitch, bladeChord, inertia;
+  float cl0, clPerDegree, cd0, cdInduced, stallAngleDeg;
+  float aeroTorqueScale, diskAreaScale;
+  float controlRate, controlExp;
+  Vec3 position;  // engine centre relative to the CoM, body frame
+  uint8_t numBlades, controlChannel;
+};
+
 struct GliderDef {
   const char* name;
   float mass;
@@ -50,6 +62,10 @@ struct GliderDef {
   const GFuselageDef* fuselages;
   uint8_t numFuselages;
   float launchSpeed, launchAngleUp, launchUp, launchForwards, launchLeft, dragScale;
+  GEngineDef engine;
+  // Fixed elevator trim in stick units, applied before the pilot's elevator
+  // channel (the 3D aerobatic Extra needs a little nose-up trim hands-off).
+  float elevatorTrim;
 };
 
 #endif

@@ -12,8 +12,8 @@ struct Mat3;
 
 struct Vec3 {
   float x, y, z;
-  Vec3() : x(0), y(0), z(0) {}
-  Vec3(float x_, float y_, float z_) : x(x_), y(y_), z(z_) {}
+  constexpr Vec3() : x(0), y(0), z(0) {}
+  constexpr Vec3(float x_, float y_, float z_) : x(x_), y(y_), z(z_) {}
   Vec3 operator+(const Vec3& v) const { return Vec3(x + v.x, y + v.y, z + v.z); }
   Vec3 operator-(const Vec3& v) const { return Vec3(x - v.x, y - v.y, z - v.z); }
   Vec3 operator-() const { return Vec3(-x, -y, -z); }
@@ -35,8 +35,8 @@ inline Vec3 operator*(float s, const Vec3& v) { return v * s; }
 // Stored like PicaSim's Transform::m: row-vector convention (v * M).
 struct Mat3 {
   Vec3 r0, r1, r2;
-  Mat3() : r0(1, 0, 0), r1(0, 1, 0), r2(0, 0, 1) {}
-  Mat3(const Vec3& x, const Vec3& y, const Vec3& z) : r0(x), r1(y), r2(z) {}
+  constexpr Mat3() : r0(1, 0, 0), r1(0, 1, 0), r2(0, 0, 1) {}
+  constexpr Mat3(const Vec3& x, const Vec3& y, const Vec3& z) : r0(x), r1(y), r2(z) {}
   const Vec3& RowX() const { return r0; }
   const Vec3& RowY() const { return r1; }
   const Vec3& RowZ() const { return r2; }
@@ -67,8 +67,8 @@ struct Mat3 {
 struct Transform {
   Mat3 m;
   Vec3 t;
-  Transform() : m(), t() {}
-  Transform(const Mat3& m_, const Vec3& t_) : m(m_), t(t_) {}
+  constexpr Transform() : m(), t() {}
+  constexpr Transform(const Mat3& m_, const Vec3& t_) : m(m_), t(t_) {}
   const Vec3& RowX() const { return m.r0; }
   const Vec3& RowY() const { return m.r1; }
   const Vec3& RowZ() const { return m.r2; }

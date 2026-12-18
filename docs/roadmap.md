@@ -1724,3 +1724,153 @@ Implemented and verified; tag `v0.44-transparent-hud-ridge-mag`.
   phases vary widely (Alpine 19-26 fps, Coast 19-25 fps), while early steady
   samples and all non-terrain sites stay at or above the old floors. HUD
   On/Off delta remains +1.43 ms raster.
+
+### v0.45 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.45-pilot-lens-extra3d-flatland`.
+
+**Changes**
+- **Pilot eye forward** (`src/terrain.*`, `pc/content_test.cpp`):
+  - Analytic `Terrain::PilotStand()` now stands at `x = 0.40 * scaleX, y = 0,
+    z = Height(x,0) + 1.65` (about 85% ridge height), instead of the exact
+    crest at `x = 0`; `LaunchSite()` is unchanged and photo heightfields stay
+    pinned to `PhotoCamera()`.
+  - C3b now checks every analytic site's forward line of sight to targets at
+    `xLaunch + 20/50/100 m`, 5/15 m above terrain, and pilot height >= 80% of
+    ridge height; all clear.
+- **Combined LENS row + full-rate single lens** (`src/ui/lens.h`, `src/ui/menu.*`,
+  `src/ui/magnifier.h`, `src/main.cpp`, `pc/content_test.cpp`):
+  - ATTITUDE and MAG merged into one `LENS` row (`Off / PIP / MAG / Auto`,
+    default Auto). Menu list back to 9 rows (8 visible, max scroll 1).
+  - NVS key `lens` (0 Off, 1 PIP, 2 MAG, 3 Auto); old `pip`/`mag` keys migrate
+    once: both On -> Auto, MAG On -> MAG, PIP On -> PIP, else Off. RESET
+    restores Auto. Device first boot logged `[menu] migrated lens MAG from
+    pip/mag`.
+  - `LensDisplayFor()` resolves one of None/PIP/MAG: PIP mode shows PIP, MAG
+    mode shows MAG only when the model is below the 5 px small-model trigger,
+    Auto shows PIP normally and MAG when small; there is no path showing both.
+  - Active lens renders every frame (no every-3rd/every-6th frame skips) into
+    one shared `64x64`-word heap buffer (8,192 bytes, replaces 7,680 + 8,192
+    byte PIP/MAG buffers); hidden under start/menu/radio and after a crash.
+  - Serial `Z` cycles lens modes; `[menu]` log now prints `lens <name>`.
+- **Extra3DLarge motor plane** (`tools/bake_picasim.py`, `tools/bake_model.py`,
+  `src/sim/glider_types.h`, `src/sim/flight.*`, `src/content.*`,
+  `src/data/extra3d_data.h`, `src/data/extra3d_model.h`):
+  - Imported upstream `Aeroplanes/Extra3DLarge/Aeroplane.xml` and
+    `Aeroplanes/Extra3D/Extra3DTextured.ac` into `vendor/picasim` (untextured
+    colour path; texture not needed).
+  - Generator now parses `PropellerEngine` into `GEngineDef` (2 blades,
+    0.1905 m radius, 0.18 m pitch, 0.015 m chord, 0.35 N m max torque,
+    18000 rpm max, 400 rpm min, 0.0006 inertia, 0.15 friction, 0.4 torque
+    scale, 0.5 disk scale, channel 3) and emits explicit C++11 trim/engine
+    initializers; Weasel and ASW15 headers regenerated with engine disabled.
+  - Ported the ring blade-element propeller (`Glider::ApplyEngine`): throttle
+    0..1 spool at 5/s, 4 rings, stall handling, motor torque limit/friction,
+    thrust along body forward axis at the engine point, idle clamp; throttle
+    channel 3 maps radio -1..+1 to 0..100%. Motor reaction torque is omitted
+    and a -0.07 built-in elevator trim added because this airframe rolled/
+    pitched off hands-off without PicaSim's full prop damping/gyro terms.
+    `[sim]` logs `eng <rpm> <thrust> N`; serial `T <pct>` overrides throttle
+    for checks.
+  - Mesh: `bake_model.py` gained `--offset`, baked `Extra3DTextured.ac` with
+    `--scale 0.0254 --weld 2.5 --height 1.0 --offset 0 0.03 -0.05 --flipx`:
+    189 verts / 285 tris, bbox x -0.804..0.403, span 1.384 m, fin x -0.71;
+    batch cost 285*3 + 196 terrain + 13 shadow = 1064 <= 1300 verts, 285 <=
+    1400 tris. Wing-tip red/green marker now uses 80% of each mesh's own span
+    rather than a fixed 380 mm threshold (fixes ASW15/Extra3D tips).
+  - Content C1c/C1d checks engine data, mesh budget, unpowered gliders off,
+    and a 5 s full-throttle climb (+13.1 m, 8809 rpm, 13.2 N). C1 now covers
+    35 plane/site combinations; quality Q1/Q1b remain green.
+- **Flatland photo scenery** (`tools/bake_cubemap.py`,
+  `tools/bake_heightfield.py`, `src/data/flatland_panorama.h`,
+  `src/data/flatland_heightmap.h`, `src/terrain.*`, `src/photofield.h` caller
+  `src/main.cpp`, `src/thermals.h`, `pc/content_test.cpp`, `pc/photo_test.cpp`):
+  - Imported upstream Flatland `Panorama.xml`, `Lighting.xml`, `Flatland.raw`
+    and `1/*1.jpg` six faces into `vendor/picasim/.../Panoramas/Flatland`.
+  - `bake_cubemap.py` guard now derives from output filename; Flatland /1
+    faces baked to `512x256` indexed strip (131 KB flash data) with
+    `pica_flatland_photo` namespace.
+  - `bake_heightfield.py` parameterized (`--src/--out/--min-z/--max-z/
+    --plain-height/--name/--ns/--fade`) writes `kPlainHeight`; Flatland raw
+    513^2 @ 5 m -> 129^2 @ 20 m uint16 table (33 KB flash data), z range
+    -100..597.4 m after border fade, plain height -100; Mountains header
+    regenerated with `kPlainHeight = 0`.
+  - Terrain heightfield dispatch generalized (`HeightfieldFor`) for both
+    MtnPhoto and Flatland; `PhotoCamera()` returns Flatland camera
+    (-80, -240, 113.11) in world frame, eye is 1.8 m above the 111.3 m
+    plateau; wind bearing encoded as 360 deg (equivalent to XML 0, since 0 is
+    the "derive from slope" sentinel) giving wind -X; launchAgl 0 starts the
+    glider at the photographed camera point.
+  - `TerrainStyle` Flatland: `photo=4`, `photoHeightfield=true`,
+    `pilotOnly=true`, `flatGround=true`, `photoAzOffset=-90 deg`, zero trees.
+    Main configure_photo samples Flatland straight from flash (same MtnPhoto
+    pattern, frees RAM photo buffer, palette copied to 256-entry RAM palette);
+    `[photo] alloc` is not logged for Flatland.
+  - Flatland thermals: 4 columns around the camera launch in world
+    coordinates, 4 m AGL fade-in (site scene index 6); serial scenery keys
+    extended `1`..`7`.
+  - C13 now checks both heightfield photo sites; C15b checks Flatland style,
+    camera, heightfield ground/plain, wind and eye pinning; C15c raycasts raw
+    Flatland heightfield and compares panorama skyline: usable 365/512, best
+    normal rotation -90 deg (0.606 deg median error), declared -90 0.606 deg,
+    mirror best -143 deg 1.564 deg (normal clearly wins).
+  - P4b photo test now loops both MtnPhoto and Flatland: behind-terrain marker
+    red 0/2 px (within 4 px raster seam tolerance) of 25 px front visible,
+    photo pixels intact; MtnPhoto exact 0 hidden.
+- **Memory fix**: `Vec3`/`Mat3`/`Transform` constructors made `constexpr` so
+  baked `GPanelDef` arrays constant-initialize into flash instead of `.bss`;
+  static RAM dropped despite Extra3D/Flatland content (see below). Without
+  this DRAM overflowed by 11,688 bytes.
+- **Docs/tests**: README rewritten for five aircraft/seven sites, LENS, serial
+  T, bake commands and limits; this record. New checks C1c/C1d/C5e/C15b/C15c,
+  P4b generalized.
+
+**Verification (final 0.45 device build, COM5)**
+- Boot banner `=== PicaSim CYD 0.45 ===`; RAM 120,836 / 327,680 (36.9%),
+  flash 1,253,301 / 3,145,728 (39.8%); boot heap 247,780, lens buffer
+  `[mem] lens buffer ok (8192 bytes, shared PIP/MAG)` at heap 232,828.
+- `tools\check_fast.ps1`: exit 0; all existing + new PC gates green.
+- 200-frame identity soak (`I`): **200/200 identical, mismatches 0**, hash
+  `9b9d1ec7` (start screen version string changed); Y band self-test
+  `dma==blocking` `fa73e20e`; H raw hash `34821541` both DMA overlap and
+  blocking.
+- Pilot forward device frame `pc/device_v045_pilot_forward.png` (Meadow,
+  wind 6, Chase->Pilot, Off, just after relaunch) shows clear forward horizon
+  and slope; PC C3b line-of-sight all clear.
+- Lens frames: `device_v045_pilot_meadow_pip.png` PIP border 264 hits / MAG
+  ring 0; `device_v045_mag_active.png` MAG ring 40 hits / PIP border 0;
+  `device_v045_pilot_meadow_off.png` 0/0; `device_v045_pilot_meadow_auto.png`
+  Auto resolved to MAG when model small (ring 48 / border 0); PC C5e proves
+  mode resolution. `device_v045_menu.png` shows combined LENS row (PLANE,
+  VIEW, LENS, HUD, SCENERY, WIND, TURB, EXPO on screen; RADIO at scroll 1).
+- Lens frame-rate measurements (active lens every frame, serial `pip` cost
+  5.6-7.4 ms): Meadow Off 24 fps -> PIP/Auto 22 fps (-8%); Flatland Off 22 ->
+  Auto/PIP 19 (-14%); MtnPhoto Off 23 -> PIP 20 (-13%); all within <=30%.
+- Extra3D device run (`pc/device_v045_extra3d.png`, Meadow Chase, T 100,
+  default wind 6): `[menu] plane Extra3D`, climb log z 67.8 -> 70.6 -> 76.6 ->
+  86.4 -> 99.9 m, rpm 8521 -> 8749 -> 8732 -> 8594, thrust 6.7-8.8 N, fps
+  17-20, heap 201,260; mesh visible with orange wing/grey fuselage and proper
+  wing tips.
+- Flatland device run (`pc/device_v045_flatland.png`, Weasel Pilot, Off,
+  serial 7): `[menu] ... scene Flatland`, photo valley/hills aligned, air
+  +3.0..3.2 m/s in launch thermal, fps 18-26, heap 201,260; no photo RAM
+  allocation.
+- All-site table (Pilot, Weasel, reset defaults LENS Auto, wind 6, 2 s after
+  each scenery/relaunch selection; representative early-flight sample):
+  | Site | fps | heap | pip ms | note |
+  | --- | --- | --- | --- | --- |
+  | Meadow | 21 | 201364 | 5.7 | analytic ridge |
+  | Alpine | 21 | 201312 | 5.7 | analytic ridge |
+  | Coast | 21 | 201312 | 5.8 | analytic ridge |
+  | Field | 28 | 168528 | 6.0 | procedural photo allocates RAM; >=140 KB target met |
+  | Mountains | 22 | 201312 | 6.0 | analytic DS + heightfield strip |
+  | MtnPhoto | 23 | 201312 | 5.9 | DS cubemap from flash |
+  | Flatland | 19 | 201260 | 6.0 | Flatland cubemap from flash + heightfield occluder |
+  Longer flight windows vary with pose as before; Field heap is lowest at
+  168.5 KB (still 28.5 KB above the 140 KB floor), all direct-flash photo
+  sites stay at ~201 KB heap.
+
+**Device artifacts**: `pc/device_v045_pilot_forward.png`,
+`pc/device_v045_pilot_meadow_off.png`, `_pip.png`, `_auto.png`,
+`pc/device_v045_mag_active.png`, `pc/device_v045_menu.png`,
+`pc/device_v045_extra3d.png`, `pc/device_v045_flatland.png`.

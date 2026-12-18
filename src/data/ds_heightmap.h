@@ -10,7 +10,8 @@ namespace pica_ds_height {
 static const int kSize = 129;
 static constexpr float kDx = 20.0f;
 static constexpr float kOrigin = -1280.0f;  // world position of node 0
-static constexpr float kZOffset = -25.0f;  // z = kZOffset + value / 10
+static constexpr float kZOffset = -25.00f;  // z = kZOffset + value / 10
+static constexpr float kPlainHeight = 0.00f;
 static const uint16_t kCells[kSize * kSize] = {
   250,
   250,

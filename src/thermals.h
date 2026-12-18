@@ -28,6 +28,7 @@ struct ThermalField {
   static const int kMax = 4;
   Thermal list[kMax];
   int count = 0;
+  float fadeIn = 15.0f;  // AGL where the column reaches full strength
 
   static constexpr float kSinkRingOffset = 2.2f;  // ring at this many radii
   static constexpr float kSinkRingWidth = 1.1f;   // ...with this sigma
@@ -40,7 +41,7 @@ struct ThermalField {
   void Build(int scene) {
     // Downwind of each ridge, spread along it, so leaving the slope is a real
     // choice rather than a mistake.
-    static const float kPos[6][kMax][2] = {
+    static const float kPos[7][kMax][2] = {
         {{120.0f, -70.0f}, {185.0f, 45.0f}, {245.0f, 150.0f}, {95.0f, 210.0f}},
         {{110.0f, -110.0f}, {175.0f, -10.0f}, {230.0f, 120.0f}, {150.0f, 250.0f}},
         {{130.0f, -90.0f}, {200.0f, 30.0f}, {265.0f, 160.0f}, {105.0f, 240.0f}},
@@ -53,18 +54,25 @@ struct ThermalField {
         // The photofield is PicaSim's dynamic-soaring panorama: its lift is the
         // ridge and the shear, exactly as on the 3D DS site, so no thermals.
         {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}},
+        // Flatland is a thermal photo site on a flat plateau; columns sit
+        // around its camera launch point in world coordinates (-80, -240).
+        // The first is right at the launch, because the camera-height launch is
+        // only 1.8 m above the ground.
+        {{-75.0f, -240.0f}, {-30.0f, -220.0f}, {-130.0f, -180.0f}, {-10.0f, -150.0f}},
     };
-    static const float kRadius[6] = {46.0f, 38.0f, 56.0f, 42.0f, 40.0f, 44.0f};
+    static const float kRadius[7] = {46.0f, 38.0f, 56.0f, 42.0f, 40.0f, 44.0f, 52.0f};
     // Cores are deliberately gentler than the air can be. Measured sweep
     // (pc/thermal_sweep.cpp): a hands-off model entering anything above about
     // 2.5 m/s balloons, stalls and crashes within 2.5 s, and with the slope's
     // lift around it too it is worse. Wide and soft is both realistic for a big
     // thermal and something a player can actually fly into.
-    static const float kCore[6] = {2.4f, 2.8f, 2.0f, 2.6f, 0.0f, 0.0f};
-    static const float kTop[6] = {320.0f, 420.0f, 260.0f, 380.0f, 1.0f, 1.0f};
-    static const int kCount[6] = {kMax, kMax, kMax, kMax, 0, 0};
-    const int s = scene < 0 ? 0 : (scene > 5 ? 5 : scene);
+    static const float kCore[7] = {2.4f, 2.8f, 2.0f, 2.6f, 0.0f, 0.0f, 2.4f};
+    static const float kTop[7] = {320.0f, 420.0f, 260.0f, 380.0f, 1.0f, 1.0f, 380.0f};
+    static const int kCount[7] = {kMax, kMax, kMax, kMax, 0, 0, kMax};
+    static const float kFade[7] = {15.0f, 15.0f, 15.0f, 15.0f, 15.0f, 15.0f, 4.0f};
+    const int s = scene < 0 ? 0 : (scene > 6 ? 6 : scene);
     count = kCount[s];
+    fadeIn = kFade[s];
     for (int i = 0; i != kMax; ++i) {
       Thermal& t = list[i];
       t.x = kPos[s][i][0];
@@ -116,7 +124,7 @@ struct ThermalField {
       // Vertical profile in AGL: nothing at the surface, full strength above
       // the fade-in, tapering to zero at the top of the column.
       float vert = 1.0f;
-      if (agl < kFadeInAgl) vert = agl / kFadeInAgl;
+      if (fadeIn > 0.0f && agl < fadeIn) vert = agl / fadeIn;
       const float topFade = 0.35f * t.top;
       if (agl > t.top - topFade) {
         const float k = (agl - (t.top - topFade)) / topFade;

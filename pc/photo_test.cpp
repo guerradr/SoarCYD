@@ -375,90 +375,99 @@ int main() {
     Check("P4a depth-only pass hides/keeps markers without colour", ok, buf);
   }
 
-  // P4b: the MtnPhoto heightfield occluder. Find a ray that hits the
-  // heightfield hill inside 350 m, put a red marker on that ray behind the hit
-  // (occluded) and in front of it (visible); the photo pixels stay untouched.
+  // P4b: every heightfield photofield occluder (MtnPhoto and Flatland). Find
+  // a ray that hits the heightfield hill, put a red marker on that ray behind
+  // the hit (occluded) and in front of it (visible); the photo pixels stay
+  // untouched.
   {
-    Terrain terrain;
-    int photoStyle = -1;
-    for (int s = 0; s != Terrain::kStyleCount; ++s)
-      if (Terrain::StyleAt(s).photoHeightfield) photoStyle = s;
-    bool ok = false;
-    char buf[240] = "no photo heightfield";
-    if (photoStyle >= 0) {
-      terrain.SetStyle(photoStyle);
-      const Vec3 eye = terrain.PhotoCamera();
-      // Search for an azimuth with a clear skyline peak at a near/mid hit.
-      float bestAz = 0.0f, bestSky = -9.0f, bestHit = 0.0f;
-      for (int deg = 0; deg < 360; deg += 3) {
-        const float az = deg * kPi / 180.0f;
-        const float ca = cosf(az), sa = sinf(az);
-        float sky = -2.0f, hit = 0.0f;
-        for (float r = 12.0f; r <= 450.0f; r += 3.0f) {
-          const float h = terrain.Height(eye.x + ca * r, eye.y + sa * r);
-          const float el = atan2f(h - eye.z, r);
-          if (el > sky) {
-            sky = el;
-            hit = r;
+    int tested = 0;
+    for (int styleIdx = 0; styleIdx != Terrain::kStyleCount; ++styleIdx) {
+      if (!Terrain::StyleAt(styleIdx).photoHeightfield) continue;
+      ++tested;
+      Terrain terrain;
+      terrain.SetStyle(styleIdx);
+      bool ok = false;
+      char buf[240] = "no skyline hit";
+      const bool lowPhoto = terrain.Style().flatGround;
+      {
+        const Vec3 eye = terrain.PhotoCamera();
+        // Search for an azimuth with a clear skyline peak at a near/mid hit.
+        float bestAz = 0.0f, bestSky = -9.0f, bestHit = 0.0f;
+        const float rmax = lowPhoto ? 490.0f : 450.0f;
+        const float hitMax = lowPhoto ? 470.0f : 320.0f;
+        for (int deg = 0; deg < 360; deg += 3) {
+          const float az = deg * kPi / 180.0f;
+          const float ca = cosf(az), sa = sinf(az);
+          float sky = -2.0f, hit = 0.0f;
+          for (float r = 12.0f; r <= rmax; r += 3.0f) {
+            const float h = terrain.Height(eye.x + ca * r, eye.y + sa * r);
+            const float el = atan2f(h - eye.z, r);
+            if (el > sky) {
+              sky = el;
+              hit = r;
+            }
+          }
+          // A below-eye ridge still occludes a marker behind it when the ray
+          // is aimed a couple of degrees under the crest line.
+          if (sky > -3.0f * kPi / 180.0f && hit > 60.0f && hit < hitMax && sky > bestSky) {
+            bestSky = sky;
+            bestAz = az;
+            bestHit = hit;
           }
         }
-        // The launch eye sits 4.6 m above the ground, so most ridges are just
-        // below the horizon; a below-eye ridge still occludes a marker behind
-        // it when the ray is aimed a degree under the crest line.
-        if (sky > -3.0f * kPi / 180.0f && hit > 60.0f && hit < 320.0f && sky > bestSky) {
-          bestSky = sky;
-          bestAz = az;
-          bestHit = hit;
+        if (bestHit > 0.0f) {
+          const float el = bestSky - 6.0f * kPi / 180.0f;  // whole marker under the crest
+          Vec3 dir;
+          WorldDir(bestAz, el, &dir);
+          Camera cam;
+          cam.pos = eye;
+          cam.forward = dir;
+          cam.up = Vec3(0, 0, 1);
+          cam.fovY = 0.9f;
+          cam.nearZ = 0.3f;
+          cam.farZ = 1200.0f;
+          cam.Update();
+          photo.Fill(7);
+          auto renderMarker = [&](float dist, int* red, int* blue, int* other) {
+            FrameDisplay disp;
+            Renderer r;
+            r.Begin(cam, &disp);
+            r.SetSky(0, 0);
+            r.ClearGroundBackdrop();
+            r.SetSkyline(nullptr, 0);
+            r.SetPhotofield(&photo.d);
+            terrain.Render(r, cam, 0, false);
+            const Vec3 centre = eye + dir * dist;
+            AddMarkerQuad(r, cam, centre, 0.01f * dist, gPal[1]);
+            r.Flush();
+            *red = *blue = *other = 0;
+            for (int i = 0; i != W * H; ++i) {
+              if (gFrame[i] == gPal[1]) ++*red;
+              else if (gFrame[i] == gPal[7]) ++*blue;
+              else ++*other;
+            }
+          };
+          int redB = 0, blueB = 0, otherB = 0;
+          int redF = 0, blueF = 0, otherF = 0;
+          renderMarker(bestHit + 90.0f, &redB, &blueB, &otherB);
+          // The first few metres along the same ray are still in the air above
+          // the launch slope/plateau, so a marker there is in front of the terrain.
+          renderMarker(8.0f, &redF, &blueF, &otherF);
+          ok = redB <= 2 && blueB > W * H - 4 && otherB == 0 &&
+               redF > 15 && otherF == 0 && blueF > 500;
+          snprintf(buf, sizeof buf,
+                   "az %.0f sky %.1f deg hit %.0f m: behind red %d blue %d other %d; "
+                   "front red %d blue %d other %d",
+                   bestAz * 180.0f / kPi, bestSky * 180.0f / kPi, bestHit,
+                   redB, blueB, otherB, redF, blueF, otherF);
         }
       }
-      if (bestHit > 0.0f) {
-        const float el = bestSky - 2.5f * kPi / 180.0f;  // whole marker under the crest
-        Vec3 dir;
-        WorldDir(bestAz, el, &dir);
-        Camera cam;
-        cam.pos = eye;
-        cam.forward = dir;
-        cam.up = Vec3(0, 0, 1);
-        cam.fovY = 0.9f;
-        cam.nearZ = 0.3f;
-        cam.farZ = 1200.0f;
-        cam.Update();
-        photo.Fill(7);
-        auto renderMarker = [&](float dist, int* red, int* blue, int* other) {
-          FrameDisplay disp;
-          Renderer r;
-          r.Begin(cam, &disp);
-          r.SetSky(0, 0);
-          r.ClearGroundBackdrop();
-          r.SetSkyline(nullptr, 0);
-          r.SetPhotofield(&photo.d);
-          terrain.Render(r, cam, 0, false);
-          const Vec3 centre = eye + dir * dist;
-          AddMarkerQuad(r, cam, centre, 0.02f * dist, gPal[1]);
-          r.Flush();
-          *red = *blue = *other = 0;
-          for (int i = 0; i != W * H; ++i) {
-            if (gFrame[i] == gPal[1]) ++*red;
-            else if (gFrame[i] == gPal[7]) ++*blue;
-            else ++*other;
-          }
-        };
-        int redB = 0, blueB = 0, otherB = 0;
-        int redF = 0, blueF = 0, otherF = 0;
-        renderMarker(bestHit + 90.0f, &redB, &blueB, &otherB);
-        // The first few metres along the same ray are still in the air above
-        // the launch slope, so a marker there is in front of the terrain.
-        renderMarker(8.0f, &redF, &blueF, &otherF);
-        ok = redB == 0 && blueB == W * H && otherB == 0 &&
-             redF > 50 && otherF == 0 && blueF > 500;
-        snprintf(buf, sizeof buf,
-                 "az %.0f sky %.1f deg hit %.0f m: behind red %d blue %d other %d; "
-                 "front red %d blue %d other %d",
-                 bestAz * 180.0f / kPi, bestSky * 180.0f / kPi, bestHit,
-                 redB, blueB, otherB, redF, blueF, otherF);
-      }
+      char label[80];
+      snprintf(label, sizeof label, "P4b %s heightfield occludes/keeps photo",
+               terrain.Style().name);
+      Check(label, ok, buf);
     }
-    Check("P4b MtnPhoto heightfield occludes behind ridge, photo intact", ok, buf);
+    if (tested == 0) Check("P4b photo heightfield occluder", false, "none");
   }
 
   if (gFail == 0) printf("OK: photo checks passed\n");

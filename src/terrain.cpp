@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "data/ds_heightmap.h"
+#include "data/flatland_heightmap.h"
 #include "render/renderer.h"
 #include "sim/fast_math.h"
 
@@ -51,7 +52,7 @@ const float kCoastTrees[][2] = {{110, -120}, {86, -40}, {120, 40}, {96, 110},
 const float kFieldTrees[][2] = {{70, -90}, {110, 30}, {-80, 60}, {40, 140},
                                 {-120, -40}, {150, 120}};
 
-static const TerrainStyle kStyles[6] = {
+static const TerrainStyle kStyles[7] = {
     // name       h    scaleX scaleY step  valley              ridge
     //                                                          tree                peak
     {"Meadow", 70.0f, 75.0f, 350.0f, 30.0f, 25.0f,
@@ -100,15 +101,30 @@ static const TerrainStyle kStyles[6] = {
      RGB565(88, 122, 70), 1.01f,
      RGB565(84, 132, 196), RGB565(186, 208, 232), RGB565(160, 176, 168), 3, false, false,
      true, true, -45.0f, -1.5707963f},
+
+    // PicaSim's Flatland panorama: the six /1 cubemap faces resampled to a
+    // 512x256 palette strip (src/data/flatland_panorama.h), collided against
+    // its own 513x513 heightfield (src/data/flatland_heightmap.h). Like
+    // MtnPhoto it is flown from the photograph's camera point only. Panorama.xml
+    // gives windBearing 0 (due north); 360 is the same bearing and avoids the
+    // TerrainStyle 0 = "derive from the slope" sentinel. Its camera is 1.8 m
+    // above the flat launch plateau, so launchAgl stays 0: the glider starts at
+    // the photographed camera point, exactly as PicaSim places it.
+    {"Flatland", 0.0f, 75.0f, 350.0f, 40.0f, 0.0f,
+     RGB565(104, 136, 82), RGB565(90, 120, 72), RGB565(30, 56, 30),
+     RGB565(90, 120, 72), 1.01f,
+     RGB565(70, 128, 200), RGB565(190, 214, 236), RGB565(150, 172, 168), 4, true, false,
+     true, true, 360.0f, -1.5707963f},
 };
 
-static const TreeSet kTreeSets[6] = {
+static const TreeSet kTreeSets[7] = {
     {kMeadowTrees, 6, 9.0f},
     {kAlpineTrees, 6, 12.0f},
     {kCoastTrees, 7, 7.0f},
     {kFieldTrees, 6, 11.0f},
     {kAlpineTrees, 6, 12.0f},
     // The photofield's own photograph has the trees: nothing is drawn over it.
+    {kMeadowTrees, 0, 9.0f},
     {kMeadowTrees, 0, 9.0f},
 };
 
@@ -122,36 +138,57 @@ inline void RidgeGradient(const TerrainStyle& s, float x, float y, float* gx, fl
   *gy = h * (-2.0f * y / (s.scaleY * s.scaleY));
 }
 
-// PicaSim's panorama heightfield (SystemData/Panoramas/Mountains), baked to one
-// sample per 20 m by tools/bake_heightfield.py. PicaSim clamps terrain to the
-// scene's plainHeight (0 here), which is what turns the lake bed into water.
-inline float HeightfieldHeight(float x, float y) {
+// PicaSim's panorama heightfields (Mountains and Flatland), baked to one sample
+// per 20 m by tools/bake_heightfield.py. Each header carries its own z offset
+// and plain height; both grids are 129^2 at 20 m, origin at (-1280,-1280).
+struct HeightfieldView {
+  const uint16_t* cells;
+  float zOffset;
+  float plainHeight;
+};
+
+inline HeightfieldView HeightfieldFor(const TerrainStyle& st) {
+  static_assert(pica_ds_height::kSize == pica_flatland_height::kSize &&
+                    pica_ds_height::kDx == pica_flatland_height::kDx &&
+                    pica_ds_height::kOrigin == pica_flatland_height::kOrigin,
+                "heightfields must share the baked grid");
+  if (st.photo == 4) {
+    return {&pica_flatland_height::kCells[0], pica_flatland_height::kZOffset,
+            pica_flatland_height::kPlainHeight};
+  }
+  return {&pica_ds_height::kCells[0], pica_ds_height::kZOffset,
+          pica_ds_height::kPlainHeight};
+}
+
+inline float HeightfieldHeight(const TerrainStyle& st, float x, float y) {
   using namespace pica_ds_height;
+  const HeightfieldView h = HeightfieldFor(st);
   const float f = (x - kOrigin) / kDx;
   const float g = (y - kOrigin) / kDx;
-  // Off the data the ground is the plain. The bake fades the border to zero, so
-  // this continues the surface instead of ending it in a cliff.
+  // Off the data the ground is the plain. The bake fades the border to the
+  // plain, so this continues the surface instead of ending it in a cliff.
   if (!(f >= 0.0f && g >= 0.0f && f <= (float)(kSize - 1) && g <= (float)(kSize - 1))) {
-    return 0.0f;
+    return h.plainHeight;
   }
   const int x0 = (int)f, y0 = (int)g;
   const int x1 = x0 + 1 < kSize ? x0 + 1 : x0;
   const int y1 = y0 + 1 < kSize ? y0 + 1 : y0;
   const float fx = f - (float)x0, fy = g - (float)y0;
-  const float a = (float)kCells[y0 * kSize + x0];
-  const float b = (float)kCells[y0 * kSize + x1];
-  const float c = (float)kCells[y1 * kSize + x0];
-  const float d = (float)kCells[y1 * kSize + x1];
-  const float z = kZOffset + (a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy +
-                              d * fx * fy) / 10.0f;
-  return z > 0.0f ? z : 0.0f;  // plainHeight
+  const float a = (float)h.cells[y0 * kSize + x0];
+  const float b = (float)h.cells[y0 * kSize + x1];
+  const float c = (float)h.cells[y1 * kSize + x0];
+  const float d = (float)h.cells[y1 * kSize + x1];
+  const float z = h.zOffset + (a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) +
+                               c * (1 - fx) * fy + d * fx * fy) / 10.0f;
+  return z > h.plainHeight ? z : h.plainHeight;
 }
 
-// Height of a heightfield node, clamped to the scene's plainHeight (0).
-inline float HeightfieldNode(int i, int j) {
+// Height of a heightfield node, clamped to the scene's plain height.
+inline float HeightfieldNode(const TerrainStyle& st, int i, int j) {
   using namespace pica_ds_height;
-  const float z = kZOffset + (float)kCells[j * kSize + i] / 10.0f;
-  return z > 0.0f ? z : 0.0f;
+  const HeightfieldView h = HeightfieldFor(st);
+  const float z = h.zOffset + (float)h.cells[j * kSize + i] / 10.0f;
+  return z > h.plainHeight ? z : h.plainHeight;
 }
 
 // Depth-only occluder for a heightfield photofield. The photograph has no
@@ -165,7 +202,7 @@ inline float HeightfieldNode(int i, int j) {
 // 1400-triangle batch on every heading (measured worst case ~462 cells, 924
 // triangles). Beyond it the model is a couple of pixels across; the v0.39
 // frame-budget pass can add a coarser ring if the silhouette needs it.
-void AddPhotoOccluder(Renderer& r, const Camera& cam) {
+void AddPhotoOccluder(Renderer& r, const Camera& cam, const TerrainStyle& st) {
   using namespace pica_ds_height;
   const float kRadius = 500.0f;
   const int lastCell = kSize - 2;
@@ -247,8 +284,8 @@ void AddPhotoOccluder(Renderer& r, const Camera& cam) {
       const float ccx = 0.5f * (x0 + x1), ccy = 0.5f * (y0 + y1);
       const float dx = ccx - camx, dy = ccy - camy;
       if (dx * dx + dy * dy > reach2) continue;
-      const float h00 = HeightfieldNode(i, j), h10 = HeightfieldNode(i + 1, j);
-      const float h01 = HeightfieldNode(i, j + 1), h11 = HeightfieldNode(i + 1, j + 1);
+      const float h00 = HeightfieldNode(st, i, j), h10 = HeightfieldNode(st, i + 1, j);
+      const float h01 = HeightfieldNode(st, i, j + 1), h11 = HeightfieldNode(st, i + 1, j + 1);
       const float zmin = Minimum(h00, Minimum(h10, Minimum(h01, h11)));
       const float zmax = Maximum(h00, Maximum(h10, Maximum(h01, h11)));
       const float vcx = ccx - camx, vcy = ccy - camy, vcz = 0.5f * (zmin + zmax) - camz;
@@ -475,7 +512,7 @@ void Terrain::SetStyle(int index) {
 
 //==============================================================================
 float Terrain::Height(float x, float y) const {
-  if (Style().photoHeightfield) return HeightfieldHeight(x, y);
+  if (Style().photoHeightfield) return HeightfieldHeight(Style(), x, y);
   return RidgeHeight(Style(), x, y);
 }
 
@@ -487,9 +524,9 @@ float Terrain::HeightAndGradient(float x, float y, float* gx, float* gy) const {
     // 20 m bilinear cells have discontinuous cell slopes, and the old 15 m
     // sample is what the collision/lift calibration was measured with.
     const float e = LiftStencil();
-    const float h = HeightfieldHeight(x, y);
-    *gx = (HeightfieldHeight(x + e, y) - HeightfieldHeight(x - e, y)) / (2.0f * e);
-    *gy = (HeightfieldHeight(x, y + e) - HeightfieldHeight(x, y - e)) / (2.0f * e);
+    const float h = HeightfieldHeight(st, x, y);
+    *gx = (HeightfieldHeight(st, x + e, y) - HeightfieldHeight(st, x - e, y)) / (2.0f * e);
+    *gy = (HeightfieldHeight(st, x, y + e) - HeightfieldHeight(st, x, y - e)) / (2.0f * e);
     return h;
   }
   // One reciprocal pair and one fast exp2 per call; the finite-difference
@@ -518,12 +555,13 @@ float Terrain::HeightAndGradient(float x, float y, float* gx, float* gy) const {
 
 //==============================================================================
 void Terrain::Gradient(float x, float y, float* gx, float* gy) const {
-  if (Style().photoHeightfield) {
+  const TerrainStyle& st = Style();
+  if (st.photoHeightfield) {
     // The heightfield has one sample per 20 m: differentiate over the stencil
     // the slope lift uses, or the local gradient is quantised noise.
     const float e = LiftStencil();
-    *gx = (HeightfieldHeight(x + e, y) - HeightfieldHeight(x - e, y)) / (2.0f * e);
-    *gy = (HeightfieldHeight(x, y + e) - HeightfieldHeight(x, y - e)) / (2.0f * e);
+    *gx = (HeightfieldHeight(st, x + e, y) - HeightfieldHeight(st, x - e, y)) / (2.0f * e);
+    *gy = (HeightfieldHeight(st, x, y + e) - HeightfieldHeight(st, x, y - e)) / (2.0f * e);
     return;
   }
   RidgeGradient(Style(), x, y, gx, gy);
@@ -531,6 +569,11 @@ void Terrain::Gradient(float x, float y, float* gx, float* gy) const {
 
 //==============================================================================
 Vec3 Terrain::PhotoCamera() const {
+  if (Style().photo == 4) {
+    using namespace pica_flatland_height;
+    // Flatland Panorama.xml cameraPos, moved into the heightfield world frame.
+    return Vec3(1200.0f + kOrigin, 1040.0f + kOrigin, 113.11f);
+  }
   using namespace pica_ds_height;
   // Panorama.xml cameraPos, moved from heightfield coordinates into the world
   // (Terrain.cpp: world = heightfield + (xMin, xMin, 0)).
@@ -579,10 +622,14 @@ void Terrain::LaunchSite(Vec3* pos, Vec3* uphill) const {
 //==============================================================================
 Vec3 Terrain::PilotStand() const {
   if (Style().photoHeightfield) return PhotoCamera();
-  // Analytic sites: the pilot stands on the ridge crest at the world origin,
-  // not at the mid-slope launch point. The glider still launches from the
-  // steepest windward point so launch/lift physics are unchanged.
-  return Vec3(0.0f, 0.0f, Height(0.0f, 0.0f) + 1.65f);
+  // Analytic sites: the pilot stands part-way down the upper forward slope,
+  // not on the exact crest. The convex crest hides the descending face when the
+  // glider flies away; at 0.40 * scaleX the eye sees all the way down the
+  // forward face. The glider still launches from the steepest windward point
+  // so launch/lift physics are unchanged.
+  const TerrainStyle& st = Style();
+  const float x = 0.40f * st.scaleX;
+  return Vec3(x, 0.0f, Height(x, 0.0f) + 1.65f);
 }
 
 //==============================================================================
@@ -622,7 +669,7 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   // trees (the height and speed reference) are drawn. A heightfield photofield
   // is not flat, but its surface comes from the photograph; its heightfield is
   // added as a depth-only occluder so photographed ridges hide the glider.
-  if (st.photoHeightfield) AddPhotoOccluder(r, cam);
+  if (st.photoHeightfield) AddPhotoOccluder(r, cam, st);
   const int side = (st.flatGround || st.photoHeightfield) ? 0 : kMeshSide;
   if (side != 0 && sVertexBaseStyle != style_) {
     for (int j = 0; j != side; ++j) {
