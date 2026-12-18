@@ -619,67 +619,120 @@ int main() {
             b.Style().skyTop != c.Style().skyTop,
         buf);
 
-  // C5: menu cycles and resets. Row y = MenuLayout::kRowY + row*kRowStep (the
-  // layout is shared with the menu so a spacing change cannot silently break
-  // the tap mapping).
+  // C5: menu cycles and resets. Row centre y = kRowY + slot*kRowStep +
+  // kRowH/2; the list scrolls while the RESET/RESUME footer stays fixed.
+  const int rowY = MenuLayout::kRowY, step = MenuLayout::kRowStep;
+  auto Row = [&](int slot) { return rowY + slot * step + MenuLayout::kRowH / 2; };
+  const int resetX = MenuLayout::kFooterX + 20;
+  const int resumeX = MenuLayout::kFooterX + MenuLayout::kFooterBtnW + MenuLayout::kFooterGap + 20;
+  const int footerY = MenuLayout::kFooterY + MenuLayout::kFooterH / 2;
   Menu menu;
   Settings s;
   bool consumed = false;
-  const int rowY = MenuLayout::kRowY, step = MenuLayout::kRowStep;
-  auto Row = [&](int row) { return rowY + row * step + step / 2; };  // centre of the row
-  menu.Touch(240, 231, &s, &consumed);  // the SETUP/CLOSE button (bottom-right)
-  const bool opened = menu.IsOpen() && consumed;
+  // Opening is handled by the flight touch / setup-tap tests; here the panel
+  // starts open as it would after that tap.
+  menu.SetOpen(true);
+  const bool opened = menu.IsOpen() && menu.Scroll() == 0;
   int action = menu.Touch(150, Row(0), &s, &consumed);  // PLANE
   const bool planeCycled = (action & kMenuPlane) != 0 && s.plane == 1;
   action = menu.Touch(150, Row(1), &s, &consumed);  // VIEW
   const bool viewCycled = (action & kMenuView) != 0 && s.view == 1;
   action = menu.Touch(150, Row(2), &s, &consumed);  // ATTITUDE (PIP)
   const bool pipCycled = (action & kMenuPip) != 0 && s.pip == 1;  // 0 = on, so one tap = off
-  menu.Touch(150, Row(3), &s, &consumed);  // SCENERY
-  menu.Touch(150, Row(4), &s, &consumed);  // WIND
-  menu.Touch(150, Row(5), &s, &consumed);  // TURBULENCE
-  menu.Touch(150, Row(6), &s, &consumed);  // EXPO
+  action = menu.Touch(150, Row(3), &s, &consumed);  // HUD
+  const bool hudCycled = (action & kMenuHud) != 0 && s.hud == 1;
+  menu.Touch(150, Row(4), &s, &consumed);  // SCENERY
+  menu.Touch(150, Row(5), &s, &consumed);  // WIND
+  menu.Touch(150, Row(6), &s, &consumed);  // TURBULENCE
+  menu.Touch(150, Row(7), &s, &consumed);  // EXPO
   const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
+  // Scroll down one row to reach RADIO at slot 7.
+  menu.ScrollBy(1);
+  const bool scrolled = menu.Scroll() == 1;
   action = menu.Touch(150, Row(7), &s, &consumed);  // RADIO opens a page
   const bool radioRow = (action & kMenuRadio) != 0;
-  action = menu.Touch(150, Row(8), &s, &consumed);  // RESET
-  const bool reset = s.plane == 0 && s.view == 0 && s.pip == 0 && s.scenery == 0 && s.wind == 2 &&
-                     s.turbulence == 1 && s.expo == 1 && (action & kMenuReset);
-  menu.Touch(150, Row(9), &s, &consumed);  // RESUME
+  action = menu.Touch(resetX, footerY, &s, &consumed);  // fixed footer RESET
+  const bool reset = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0 &&
+                     s.scenery == 0 && s.wind == 2 && s.turbulence == 1 && s.expo == 1 &&
+                     (action & kMenuReset) && menu.Scroll() == 1;
+  menu.Touch(resumeX, footerY, &s, &consumed);  // fixed footer RESUME
   const bool closed = !menu.IsOpen();
-  // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0.
+  // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0, HUD 0 -> 1 -> 0.
   menu.SetOpen(true);
   s.plane = 0;
   s.view = 0;
+  s.hud = 0;
   for (int k = 0; k != PlaneCount(); ++k) menu.Touch(150, Row(0), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
   menu.Touch(150, Row(2), &s, &consumed);
   menu.Touch(150, Row(2), &s, &consumed);
-  const bool wrapped = s.plane == 0 && s.view == 0 && s.pip == 0;
+  menu.Touch(150, Row(3), &s, &consumed);
+  menu.Touch(150, Row(3), &s, &consumed);
+  const bool wrapped = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0;
   snprintf(buf, sizeof buf,
-           "open %d, plane %d, view %d, pip %d, all %d, radio %d, reset %d, close %d, wrap %d",
-           opened, planeCycled, viewCycled, pipCycled, allCycled, radioRow, reset, closed,
-           wrapped);
-  Check("C5 menu opens, cycles, resets, closes, wraps",
-        opened && planeCycled && viewCycled && pipCycled && allCycled && radioRow && reset &&
-            closed && wrapped,
+           "open %d plane %d view %d pip %d hud %d all %d scroll %d radio %d reset %d close %d wrap %d",
+           opened, planeCycled, viewCycled, pipCycled, hudCycled, allCycled, scrolled, radioRow,
+           reset, closed, wrapped);
+  Check("C5 menu opens, cycles, scrolls, resets, closes, wraps",
+        opened && planeCycled && viewCycled && pipCycled && hudCycled && allCycled && scrolled &&
+            radioRow && reset && closed && wrapped,
         buf);
 
-  // C5b: every row must be inside the panel and report its own action.
+  // C5b: every list row must be reachable and report its own action; the
+  // fixed footer is hit-testable at both scroll ends.
   {
     bool okRows = true;
-    for (int row = 0; row != 10; ++row) {
+    for (int row = 0; row != MenuLayout::kListRows; ++row) {
       Menu m;
       m.SetOpen(true);
+      if (row >= MenuLayout::kVisibleRows) m.ScrollBy(1);
       Settings r;
       bool c = false;
-      const int a = m.Touch(150, Row(row), &r, &c);
-      const bool expectChange = row != 9;
-      if (!c) okRows = false;
-      if (expectChange != (a != kMenuNone)) okRows = false;
+      const int slot = row - m.Scroll();
+      const int a = m.Touch(150, Row(slot), &r, &c);
+      if (!c || a == kMenuNone) okRows = false;
     }
-    Check("C5b every row maps to its own action", okRows, "");
+    bool footerOk = true;
+    for (int sc = 0; sc != MenuLayout::kMaxScroll + 1; ++sc) {
+      Menu m;
+      m.SetOpen(true);
+      m.ScrollBy(sc);
+      Settings r;
+      bool c = false;
+      int a = m.Touch(resetX, footerY, &r, &c);
+      if (!c || !(a & kMenuReset) || r.plane != 0) footerOk = false;
+      m.SetOpen(true);
+      m.ScrollBy(sc);
+      m.Touch(resumeX, footerY, &r, &c);
+      if (!c || m.IsOpen()) footerOk = false;
+    }
+    Check("C5b every row maps to its own action and footer works at both ends", okRows && footerOk,
+          "");
+  }
+
+  // C5d: a drag scrolls whole rows and never activates the row it started on.
+  {
+    Menu m;
+    m.SetOpen(true);
+    Settings ds;
+    bool dc = false;
+    m.Press(150, Row(0), &ds, &dc);  // press on PLANE
+    m.Move(150, Row(0) - 22, &dc);   // drag up one row
+    m.Release(&ds, &dc);
+    const bool dragDown = m.Scroll() == 1 && ds.plane == 0;
+    m.Press(150, Row(3), &ds, &dc);
+    m.Move(150, Row(3) + 22, &dc);  // drag back down one row
+    m.Release(&ds, &dc);
+    const bool dragUp = m.Scroll() == 0 && ds.plane == 0 && ds.view == 0;
+    // A small finger-down/up without movement is still a tap.
+    m.Press(150, Row(0), &ds, &dc);
+    m.Release(&ds, &dc);
+    const bool tapWorks = ds.plane == 1;
+    snprintf(buf, sizeof buf, "scroll1 %d scroll0 %d tap %d", (int)dragDown, (int)dragUp,
+             (int)tapWorks);
+    Check("C5d drag scrolls whole rows, a tap activates the row", dragDown && dragUp && tapWorks,
+          buf);
   }
 
   // C5c: pressing RESET in the main menu restores flight settings only. The
@@ -706,11 +759,12 @@ int main() {
     ss.expo = 2;
     ss.view = 1;
     ss.pip = 1;
+    ss.hud = 1;
     bool c = false;
-    const int act = m.Touch(150, Row(8), &ss, &c);
+    const int act = m.Touch(resetX, footerY, &ss, &c);  // fixed footer RESET
     const bool flightReset = (act & kMenuReset) && ss.plane == 0 && ss.scenery == 0 &&
                              ss.wind == 2 && ss.turbulence == 1 && ss.expo == 1 &&
-                             ss.view == 0 && ss.pip == 0;
+                             ss.view == 0 && ss.pip == 0 && ss.hud == 0;
     const bool radioIntact = rr.order == kRadioOrderAETR && rr.ch[0] == 0 && rr.ch[1] == 1 &&
                              rr.ch[2] == 3 && rr.ch[3] == 2 && rr.inv[0] == 1 && rr.inv[1] == 0 &&
                              rr.inv[2] == 1 && rr.inv[3] == 0 && rr.trim[0] == 12 &&
@@ -732,21 +786,23 @@ int main() {
   Check("C6 stick taps are not eaten by a closed menu",
         !consumed && a2 == kMenuNone && !closedMenu.IsOpen(), "");
 
-  // C7: the SETUP button must be out of the stick's reach. The stick is
-  // centred at (86, 168) with a 64 px throw; sweeping every point of that
-  // disc (and a margin for fat fingers) must never toggle the menu, because
-  // an accidental open pauses the flight and looks like a frozen game.
+  // C7: setup access has no persistent button. A single tap that starts
+  // outside the touch-stick circle (with its fat-finger guard) and does not
+  // drag opens the menu; taps/drags in the stick zone never do.
   {
-    int hits = 0;
-    for (int y = 168 - 64; y <= 168 + 64; ++y) {
-      for (int x = 86 - 64; x <= 86 + 64; ++x) {
-        const int dx = x - 86, dy = y - 168;
-        if (dx * dx + dy * dy <= (64 + 12) * (64 + 12) && Menu::OnButton(x, y)) ++hits;
-      }
-    }
-    const bool c7 = hits == 0 && Menu::OnButton(240, 231) && !Menu::OnButton(2, 232);
-    snprintf(buf, sizeof buf, "%d stick-circle hits on the button", hits);
-    Check("C7 SETUP button clear of the touch stick", c7, buf);
+    const bool zones = Menu::InStickZone(86, 168) && Menu::InStickZone(86 + 64, 168) &&
+                       Menu::InStickZone(86 + 70, 168) && !Menu::InStickZone(250, 60) &&
+                       !Menu::InStickZone(2, 232);
+    const bool opens = Menu::TapOpensSetup(250, 60, 250, 60) &&
+                       Menu::TapOpensSetup(250, 60, 252, 62) &&
+                       !Menu::TapOpensSetup(86, 168, 86, 168) &&
+                       !Menu::TapOpensSetup(86 + 64, 168, 86 + 64, 168) &&
+                       !Menu::TapOpensSetup(250, 60, 250, 80);
+    const bool idle = !Menu::IdleExpired(29999, 0) && !Menu::IdleExpired(30000, 0) &&
+                      Menu::IdleExpired(30001, 0);
+    snprintf(buf, sizeof buf, "zones %d opens/drag %d idle %d", (int)zones, (int)opens,
+             (int)idle);
+    Check("C7 setup tap outside stick opens; drag/idle rules", zones && opens && idle, buf);
   }
 
   printf(gFail == 0 ? "OK: content checks passed\n" : "FAILED %d check(s)\n", gFail);

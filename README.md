@@ -102,12 +102,19 @@ never blocks the game loop.
 - **Touch** (last resort): drag the virtual stick in the lower-left area -
   horizontal = aileron, vertical = elevator. A tap relaunches after a crash;
   crashes also auto-relaunch after 2 s.
-- **SETUP** (bottom-right button, touch): opens the settings panel - plane,
-  view, scenery, wind, turbulence, stick expo, radio setup, reset flight
-  settings to defaults, resume. RESET does not touch radio setup (order,
-  invert, trim) or bind protocol. The flight pauses while it is open and
-  resumes when it closes (or after 10 s idle). Settings are saved to NVS and
-  restored at boot.
+- **SETUP** (flight touch): a single tap outside the touch-stick circle (the
+  centre is 86,168 with a 64 px throw plus an 8 px guard) opens the settings
+  panel; taps/drags inside that circle only move the stick and drags never
+  open the panel. There is no permanent SETUP button; a short boot hint says
+  "tap outside stick: setup". The panel has a scrollable list (PLANE, VIEW,
+  ATTITUDE, HUD, SCENERY, WIND, TURB, EXPO, RADIO) and a fixed footer with
+  RESET and RESUME. Swipe/drag up or down scrolls whole rows without changing
+  a setting; a tap (no drag) activates a row. RESET restores flight settings
+  only (never radio setup or bind protocol). The flight pauses while the panel
+  is open and closes on RESUME, an outside tap, or 30 s idle. Serial `[` / `]`
+  scroll the open menu. The HUD row turns the flight overlay On/Off (the
+  attitude window, touch-stick ring and crash message stay independent).
+  Settings are saved to NVS and restored at boot.
 
 | View mode (SETUP -> VIEW: Chase+PIP / Chase / Pilot) | What you see |
 | --- | --- |

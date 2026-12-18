@@ -1328,3 +1328,53 @@ Implemented and verified; tag `v0.39-frame-budget`.
   frame dump `pc\\device_v039_mtn.png` verified after vertical row pairing.
   Radio/RC on device: DSM frames continue at ~91/s, resync 0; input dropped
   from 2.5 ms to 0.4 ms/frame with chunk reads and S.Bus gating.
+
+### v0.40 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.40-menu-hud-setup`.
+
+**Changes**
+- `src/ui/menu.h/.cpp`: scrollable 9-row list (PLANE, VIEW, ATTITUDE, HUD,
+  SCENERY, WIND, TURB, EXPO, RADIO) with 8 visible rows, proportional
+  scrollbar, fixed RESET/RESUME footer, and a `Press`/`Move`/`Release` touch
+  state machine: a drag of >= tap slop cancels the row/footer tap and scrolls
+  whole rows; actions only fire on release of a non-drag tap. `Touch` remains
+  the single-tap compatibility path. `Menu::InStickZone` blocks the stick
+  circle plus an 8 px guard; `Menu::TapOpensSetup` requires starting outside
+  the zone and < 8 px movement; `Menu::IdleExpired` exposes the 30 s timeout.
+  The always-visible SETUP button and `OnButton` are gone.
+- `src/ui/menu.cpp` + `src/main.cpp`: HUD row On/Off (`Settings::hud`,
+  0 = On default); NVS key `hud` loaded/clamped/saved; menu RESET restores it
+  to On with the other flight settings. HUD Off skips `queue_hud` and the wind
+  vane (speed/AGL/vario/CORE/SINK/timer/input name/fps), while the attitude
+  window, `queue_touch_ring`, and crash message remain independent. A 6 s boot
+  hint "tap outside stick: setup" replaces the persistent button.
+- `src/main.cpp`: real touch flow opens the menu only on release of a
+  non-drag tap outside the stick zone; taps inside the zone move the stick and
+  never open the menu; drags never open it. Serial `[` / `]` scroll an open
+  menu (for tools/tests); `[menu]` log includes `hud On/Off`.
+- `tools` / tests: content_test C5/C5b/C5c/C5d/C7 updated for the footer,
+  scrolling, HUD row, drag semantics, setup tap rules and idle timeout.
+
+**Verification**
+- `tools\\check_fast.ps1`: exit 0, all gates green (including content C5/C5b/
+  C5c/C5d/C7 and all earlier radio/photo/physics/bind/quality gates).
+- Device (COM5, boot banner `=== PicaSim CYD 0.40 ===`):
+  - Synthetic tap inside stick `S 86 168` -> `[touch] 86 168 -> ail 0.00 ele
+    0.00 held 1`, no menu opened; inside guard `S 150 168` likewise held 1.
+  - Tap outside `S 250 60` -> `[menu] opened by setup tap`; frame
+    `pc\\device_v040_menu_top.png` shows PLANE..EXPO, scrollbar and fixed
+    RESET/RESUME footer; `]` logged `[menu] scroll 1`, `[` logged `scroll 0`,
+    `]` again logged `scroll 1`; `pc\\device_v040_menu_bottom.png` shows
+    VIEW..RADIO with footer unchanged.
+  - HUD row at scroll 1 (`S 150 81`) logged `hud Off`; `device_v040_hud_off.png`
+    shows flight with only attitude window/border (no HUD text/dials/input name/
+    fps); HUD row at scroll 0 (`S 150 101`) logged `hud On`;
+    `device_v040_hud_on.png` shows full HUD plus the boot setup hint and no
+    permanent SETUP button.
+  - Footer RESET tap logged `hud On` reset with the other flight settings;
+    RESUME closed the panel. Opening via serial `M` and waiting 32 s logged
+    `[menu] closed after idle`.
+  - Previously captured `pc\\device_v040_hud_on.png` and `_hud_off.png` are the
+    clean recapture after the first batch let two long serial frame dumps
+    exceed the 30 s idle window.

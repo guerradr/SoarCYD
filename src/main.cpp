@@ -266,6 +266,7 @@ static void load_settings() {
   settings.expo = prefs.getUChar("expo", settings.expo);
   settings.view = prefs.getUChar("view", settings.view);
   settings.pip = prefs.getUChar("pip", settings.pip);
+  settings.hud = prefs.getUChar("hud", settings.hud);
   score.best = (float)prefs.getUShort("best", 0);
   // Guard against a stale or hand-edited NVS blob.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
@@ -275,6 +276,7 @@ static void load_settings() {
   settings.expo = ClampToRange(settings.expo, 0, 2);
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
+  settings.hud = ClampToRange(settings.hud, 0, 1);
 }
 
 //------------------------------------------------------------------------------
@@ -286,6 +288,7 @@ static void save_settings() {
   prefs.putUChar("expo", (uint8_t)settings.expo);
   prefs.putUChar("view", (uint8_t)settings.view);
   prefs.putUChar("pip", (uint8_t)settings.pip);
+  prefs.putUChar("hud", (uint8_t)settings.hud);
   prefs.putUShort("best", (uint16_t)(score.best + 0.5f));
 }
 
@@ -392,6 +395,7 @@ static void apply_settings(int action) {
   settings.expo = ClampToRange(settings.expo, 0, 2);
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
+  settings.hud = ClampToRange(settings.hud, 0, 1);
   // Photofield sites are flown from the pilot's eye only: the photograph was
   // taken from one point, so there is nothing sensible for a chase camera to
   // show. Selecting one forces pilot view, leaves it locked, and the view you
@@ -439,9 +443,10 @@ static void apply_settings(int action) {
     chase.Reset(camera);
   }
   save_settings();
-  Serial.printf("[menu] plane %s, view %s, attitude %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
+  Serial.printf("[menu] plane %s, view %s, attitude %s, hud %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
                 PlaneInfo(settings.plane).name, kViewNames[settings.view],
-                kPipNames[settings.pip], Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
+                kPipNames[settings.pip], kHudNames[settings.hud],
+                Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
                 kTurbulenceLevels[settings.turbulence], kExpoLevels[settings.expo]);
 }
 
@@ -458,57 +463,60 @@ static void touch_map(int rx, int ry, int* sx, int* sy) {
 // synthetic serial point used by the tools (S x y / X).
 static uint32_t lastTouchMs = 0;  // when the finger (or serial tap) last acted
 
+// Synthetic serial tap (S x y) and single-tap radio handling. Real panel
+// touches use the Press/Move/Release sequence in read_input so a drag can
+// scroll the menu and a setup tap only opens the menu on release.
 static void touch_point(int sx, int sy, bool fresh, bool crashed) {
+  (void)fresh;
   lastTouchMs = millis();
-  if (fresh) {
-    if (radioPage.IsOpen()) {
-      bool changed = false;
-      radioPage.Touch(sx, sy, &radio, radioMapped, &changed);
-      if (radioPage.TakeBindRequest()) {
-        DsmBindBegin(&bindWiz, radioPage.BindPulses());
-        bindDirty = true;
-      }
-      if (radioPage.TakeBindCancel()) {
-        DsmBindAbort(&bindWiz);
-        bindDirty = true;
-      }
-      if (changed) {
-        save_radio();
-        const int a = radioPage.Selected();
-        Serial.printf("[radio] order %s, %s: ch %u, %s, trim %d\n", RadioOrderName(radio.order),
-                      kRadioAxisNames[a], (unsigned)(radio.ch[a] + 1),
-                      radio.inv[a] ? "inv" : "normal", (int)radio.trim[a]);
-      }
-      return;
+  if (radioPage.IsOpen()) {
+    bool changed = false;
+    radioPage.Touch(sx, sy, &radio, radioMapped, &changed);
+    if (radioPage.TakeBindRequest()) {
+      DsmBindBegin(&bindWiz, radioPage.BindPulses());
+      bindDirty = true;
     }
+    if (radioPage.TakeBindCancel()) {
+      DsmBindAbort(&bindWiz);
+      bindDirty = true;
+    }
+    if (changed) {
+      save_radio();
+      const int a = radioPage.Selected();
+      Serial.printf("[radio] order %s, %s: ch %u, %s, trim %d\n", RadioOrderName(radio.order),
+                    kRadioAxisNames[a], (unsigned)(radio.ch[a] + 1),
+                    radio.inv[a] ? "inv" : "normal", (int)radio.trim[a]);
+    }
+    return;
+  }
+  if (menu.IsOpen()) {
     bool consumed = false;
     const int action = menu.Touch(sx, sy, &settings, &consumed);
     apply_settings(action);
-    if (consumed) return;
+    return;
   }
-  if (menu.IsOpen()) return;  // the panel owns the screen while it is up
   if (crashed) {
     launch();
     return;
   }
-  // Virtual stick: centre (86, 168), full deflection at 64 px. Right is
-  // positive aileron, up is positive elevator (the dot follows the finger).
-  touchStick = TouchStickAxes(sx, sy, 86, 168, 64.0f);
-  touchActive = true;
-  // Full-deflection stick: no RC in use, so the touch is the only input.
-  if (!rcValid) {
-    channels[0] = touchStick.ail;
-    channels[1] = touchStick.ele;
+  if (Menu::InStickZone(sx, sy)) {
+    // Virtual stick: centre (86, 168), full deflection at 64 px. Right is
+    // positive aileron, up is positive elevator (the dot follows the finger).
+    touchStick = TouchStickAxes(sx, sy, 86, 168, 64.0f);
+    touchActive = true;
+    if (!rcValid) {
+      channels[0] = touchStick.ail;
+      channels[1] = touchStick.ele;
+    }
+  } else {
+    // A single tap outside the stick zone opens SETUP (no always-drawn button).
+    menu.SetOpen(true);
+    Serial.println("[menu] opened by setup tap");
   }
 }
 
 static bool heldStick = false;  // synthetic finger held down (serial tool)
 static TouchAxes heldAxes = {0.0f, 0.0f};
-
-// The menu pauses the flight so settings can be changed safely, which means an
-// accidental tap must never leave the game looking frozen: close it again on
-// its own after this long without input.
-static const uint32_t kMenuIdleMs = 30000;
 
 //------------------------------------------------------------------------------
 static void read_input(bool crashed) {
@@ -568,16 +576,76 @@ static void read_input(bool crashed) {
     }
   }
   const bool down = touch.touched();
-  // One action per finger down: holding must not cycle a menu row 20x a second.
   static bool wasDown = false;
-  const bool fresh = down && !wasDown;
-  wasDown = down;
-  if (!down) return;
+  static bool setupTapPending = false, setupTapMoved = false, stickOwned = false;
+  static int setupTapX = 0, setupTapY = 0;
+
+  if (!down) {
+    if (wasDown) {
+      lastTouchMs = millis();
+      if (radioPage.IsOpen()) {
+        // Radio page taps are handled on press; release does nothing.
+      } else if (menu.IsOpen()) {
+        bool consumed = false;
+        const int action = menu.Release(&settings, &consumed);
+        apply_settings(action);
+      } else if (setupTapPending && !setupTapMoved && !crashed) {
+        menu.SetOpen(true);
+        Serial.println("[menu] opened by setup tap");
+      }
+    }
+    wasDown = false;
+    setupTapPending = setupTapMoved = stickOwned = false;
+    return;
+  }
 
   const TS_Point p = touch.getPoint();
   int sx, sy;
   touch_map(p.x, p.y, &sx, &sy);
-  touch_point(sx, sy, fresh, crashed);
+  if (!wasDown) {
+    // Finger down.
+    lastTouchMs = millis();
+    setupTapPending = setupTapMoved = stickOwned = false;
+    if (radioPage.IsOpen()) {
+      touch_point(sx, sy, true, crashed);
+    } else if (menu.IsOpen()) {
+      bool consumed = false;
+      menu.Press(sx, sy, &settings, &consumed);
+    } else if (crashed) {
+      launch();
+    } else if (Menu::InStickZone(sx, sy)) {
+      stickOwned = true;
+      touchStick = TouchStickAxes(sx, sy, 86, 168, 64.0f);
+      touchActive = true;
+      if (!rcValid) {
+        channels[0] = touchStick.ail;
+        channels[1] = touchStick.ele;
+      }
+    } else {
+      setupTapPending = true;
+      setupTapX = sx;
+      setupTapY = sy;
+    }
+  } else {
+    // Finger drag/continue.
+    lastTouchMs = millis();
+    if (radioPage.IsOpen()) {
+      // Only taps act on the radio page.
+    } else if (menu.IsOpen()) {
+      bool consumed = false;
+      menu.Move(sx, sy, &consumed);
+    } else if (stickOwned) {
+      touchStick = TouchStickAxes(sx, sy, 86, 168, 64.0f);
+      touchActive = true;
+      if (!rcValid) {
+        channels[0] = touchStick.ail;
+        channels[1] = touchStick.ele;
+      }
+    } else if (setupTapPending) {
+      if (!Menu::TapOpensSetup(setupTapX, setupTapY, sx, sy)) setupTapMoved = true;
+    }
+  }
+  wasDown = true;
 }
 
 //------------------------------------------------------------------------------
@@ -757,12 +825,16 @@ static void queue_hud(Renderer& r, float fps, float vario) {
   r.FillRect(SCR_W - 45, SCR_H - 9, 45, 9, bg);
   snprintf(buf, sizeof buf, "%.0f fps", fps);
   r.Text(SCR_W - 3 - (int)strlen(buf) * 6, SCR_H - 9, buf, TFT_DARKGREY, 1);
+}
 
-  if (touchActive) {
-    r.Ring(86, 168, 40, TFT_DARKGREY);
-    r.Ring(86, 168, 6, TFT_DARKGREY);
-    r.Dot(86 + (int)(touchStick.ail * 40), 168 - (int)(touchStick.ele * 40), 6, TFT_WHITE);
-  }
+//------------------------------------------------------------------------------
+// The touch-stick ring is an input cue, not HUD data: it stays visible while
+// the HUD toggle is Off (and is drawn under the menu panel if that is open).
+static void queue_touch_ring(Renderer& r) {
+  if (!touchActive) return;
+  r.Ring(86, 168, 40, TFT_DARKGREY);
+  r.Ring(86, 168, 6, TFT_DARKGREY);
+  r.Dot(86 + (int)(touchStick.ail * 40), 168 - (int)(touchStick.ele * 40), 6, TFT_WHITE);
 }
 
 //------------------------------------------------------------------------------
@@ -822,7 +894,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.39 ===");
+  Serial.println("=== PicaSim CYD 0.40 ===");
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
@@ -959,6 +1031,14 @@ void loop() {
                     (unsigned)radio.inv[2], (unsigned)radio.inv[3], (int)radio.trim[0],
                     (int)radio.trim[1], (int)radio.trim[2]);
     }
+    if (c == '[' && menu.IsOpen()) {
+      menu.ScrollBy(-1);
+      Serial.printf("[menu] scroll %d\n", menu.Scroll());
+    }
+    if (c == ']' && menu.IsOpen()) {
+      menu.ScrollBy(1);
+      Serial.printf("[menu] scroll %d\n", menu.Scroll());
+    }
     if (c == 'X') {
       heldStick = false;
       Serial.printf("[touch] released\n");
@@ -1016,7 +1096,7 @@ void loop() {
   // changed, which matters on a small resistive panel. It closes itself when
   // the finger stops, so the game can never look frozen.
   if ((menu.IsOpen() || radioPage.IsOpen()) && !DsmBindActive(&bindWiz) &&
-      millis() - lastTouchMs > kMenuIdleMs) {
+      Menu::IdleExpired(millis(), lastTouchMs)) {
     menu.Close();
     radioPage.Close();
     Serial.println("[menu] closed after idle");
@@ -1072,9 +1152,20 @@ void loop() {
   DrawGliderShadow(renderer, glider, terrain);
   const PlaneStyle& plane = PlaneInfo(settings.plane);
   DrawGlider(renderer, glider, PlaneMesh(settings.plane), plane.wing, plane.fuselage);
-  queue_hud(renderer, fps, vario);
-  queue_wind_vane(renderer, world.wind, camera);
+  // HUD Off hides all flight text/dials/fps/input name; the attitude window
+  // (its own row), touch ring and crash message remain independent.
+  if (settings.hud == 0) {
+    queue_hud(renderer, fps, vario);
+    queue_wind_vane(renderer, world.wind, camera);
+  }
+  queue_touch_ring(renderer);
   blit_pip(renderer);
+  // Brief boot hint instead of a permanent SETUP button overlay.
+  {
+    static const uint32_t bootMs = millis();
+    if (!menu.IsOpen() && !radioPage.IsOpen() && (uint32_t)(millis() - bootMs) < 6000)
+      renderer.Text(4, SCR_H - 18, "tap outside stick: setup", RGB565(190, 205, 220), 1);
+  }
   menu.Draw(renderer, settings, score.best);
   radioPage.Draw(renderer, radio, radioMapped, rcValid);
 
