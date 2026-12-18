@@ -19,6 +19,12 @@ void SbusBegin() {
   lastFrameMs = 0;
 }
 
+void SbusEnd() {
+  Serial2.end();
+  fill = 0;
+  lastFrameMs = 0;
+}
+
 int SbusMap(uint16_t ch) {
   int32_t v = ((int32_t)ch - 992) * 2048 / 1619;
   if (v > 1024) v = 1024;

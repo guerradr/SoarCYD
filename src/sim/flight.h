@@ -61,6 +61,10 @@ class Glider {
     float control = 0, flapAngle = 0, slopAngle = 0, slopRate = 0;
     float lastAoA = 0, prevFlying = 1;
     Vec3 lastWash, lastForce;
+    // Cached flap-angle aerofoil extras; recomputed only when flapAngle moves.
+    float aeroKey = 1e30f;
+    float aeroExtraCL = 0, aeroExtraCM = 0, aeroExtraCD = 0, aeroExtraCamber = 0,
+          aeroExtraAngle = 0;
   };
 
   void Init(const GliderDef& def, const Vec3& pos, const Mat3& rot);

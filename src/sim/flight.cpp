@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "fast_math.h"
 #include "../terrain.h"
 #include "../thermals.h"
 
@@ -16,12 +17,18 @@ inline float SmoothStep(float t) {
   return t * t * (3.0f - 2.0f * t);
 }
 
+using fastmath::Atan2;
+using fastmath::Cos;
+using fastmath::Pow;
+using fastmath::Sin;
+
 //------------------------------------------------------------------------------
-// Port of AerofoilDefinition::GetAspectRatioInSideslip
-float AspectRatioInSideslip(float aspectRatio, float chord, float beta) {
+// Port of AerofoilDefinition::GetAspectRatioInSideslip. cos/sin of beta are
+// passed in so both the effective and free-air aspect ratios share one trig pair.
+float AspectRatioInSideslip(float aspectRatio, float chord, float cosBeta, float sinBeta) {
   const float span = aspectRatio * chord;
   const float area = span * chord;
-  const float effSpan = span * cosf(beta) + chord * sinf(beta);
+  const float effSpan = span * cosBeta + chord * sinBeta;
   return Square(effSpan) / area;
 }
 
@@ -66,14 +73,23 @@ void GetGraphData(const GAerofoilDef& a, float& angleOfAttack, float& CL, float&
 //------------------------------------------------------------------------------
 // Port of AerofoilDefinition::GetFlightData
 void GetFlightData(const GAerofoilDef& a, const GPanelDef& p, const AerofoilControl& control,
-                   float effectiveAR, float speedSq, float& angleOfAttack, float& CL, float& CD,
-                   float& CM, float& flying) {
+                   float effectiveAR, float speedSq, float speed, float sinBase, float cosBase,
+                   float& angleOfAttack, float& CL, float& CD, float& CM, float& flying) {
   const float controlFrac =
       p.controlHalfSpeed > 0.0f ? 1.0f / (1.0f + speedSq / Square(p.controlHalfSpeed)) : 1.0f;
 
-  angleOfAttack += control.extraAngle * controlFrac;
-  const float sinAngleOfAttack = sinf(angleOfAttack);
-  const float sinTwiceAngleOfAttack = sinf(2.0f * angleOfAttack);
+  const float controlDelta = control.extraAngle * controlFrac;
+  angleOfAttack += controlDelta;
+  float sinAngleOfAttack, sinTwiceAngleOfAttack;
+  if (controlDelta == 0.0f) {
+    // No flap deflection: the airflow vector already gives sin/cos of the
+    // angle of attack, so two sinf calls become two multiplies.
+    sinAngleOfAttack = sinBase;
+    sinTwiceAngleOfAttack = 2.0f * sinBase * cosBase;
+  } else {
+    sinAngleOfAttack = Sin(angleOfAttack);
+    sinTwiceAngleOfAttack = Sin(2.0f * angleOfAttack);
+  }
 
   float turbulentDrag = 0.0f;
   GetGraphData(a, angleOfAttack, CL, flying, turbulentDrag, effectiveAR);
@@ -88,23 +104,27 @@ void GetFlightData(const GAerofoilDef& a, const GPanelDef& p, const AerofoilCont
   CL += control.extraCL * controlFrac * effectiveness;
 
   // CD (Re-corrected, induced and stalled)
-  const float speed = sqrtf(speedSq);
   const float re = speed * p.chord / KINEMATIC_VISCOSITY;
   float reFrac = re / a.refRe;
   reFrac = Maximum(reFrac, a.minReFrac);
-  const float reScale = powf(reFrac, a.CDPower);
+  const float reScale = Pow(reFrac, a.CDPower);
   const float CDScale = control.cdScale * reScale;
-
-  const float AR = effectiveAR > 1.0f ? effectiveAR : 1.0f / effectiveAR;
-  float CDStalled = 2.0f - 0.82f * (1.0f - expf(-17.0f / AR));
-  const float extraCDFromCamber = control.extraCamber / (HALF_PI);
-  CDStalled += angleOfAttack > 0.0f ? extraCDFromCamber : -extraCDFromCamber;
-  const float minStalledCD = 0.1f;
-  const float stalledCD = minStalledCD + (a.CDStalled - minStalledCD) * fabsf(sinAngleOfAttack);
 
   const float CDInduced = f * CDScale * CL * CL / (PI * effectiveAR * p.spanEfficiency);
   const float CDControl = f * CDScale * control.extraCD;
-  const float CDForm = (1.0f - turbulentDrag) * a.CDFlying * CDScale + turbulentDrag * stalledCD;
+  float CDForm = (1.0f - turbulentDrag) * a.CDFlying * CDScale;
+  // Stalled drag only contributes when the aerofoil graph reports turbulent
+  // flow; in attached cruise turbulentDrag is 0, so the expf/AR stall formula
+  // is skipped (exact same result, one fewer expf per panel per step).
+  if (turbulentDrag > 0.0f) {
+    const float AR = effectiveAR > 1.0f ? effectiveAR : 1.0f / effectiveAR;
+    float CDStalled = 2.0f - 0.82f * (1.0f - expf(-17.0f / AR));
+    const float extraCDFromCamber = control.extraCamber / (HALF_PI);
+    CDStalled += angleOfAttack > 0.0f ? extraCDFromCamber : -extraCDFromCamber;
+    const float minStalledCD = 0.1f;
+    const float stalledCD = minStalledCD + (a.CDStalled - minStalledCD) * fabsf(sinAngleOfAttack);
+    CDForm += turbulentDrag * stalledCD;
+  }
   CD = CDForm + CDInduced + CDControl;
 
   CM = a.CM0 + control.extraCM;
@@ -119,7 +139,8 @@ Vec3 World::WindAt(const Vec3& pos) const {
   Vec3 w = wind;
   // Height above the ground drives both the ridge-lift fade and the thermal
   // profile, so it is computed even when there is no terrain (flat ground).
-  const float ground = terrain ? terrain->Height(pos.x, pos.y) : 0.0f;
+  float hx = 0.0f, hy = 0.0f;
+  const float ground = terrain ? terrain->HeightAndGradient(pos.x, pos.y, &hx, &hy) : 0.0f;
   const float agl = pos.z - ground;
   // Wind shear over the ridge: the air near the surface is slower than the air
   // above it. A glider crossing the gradient in a turn meets faster air each
@@ -132,11 +153,6 @@ Vec3 World::WindAt(const Vec3& pos) const {
   }
   // Ridge lift: the air rises where the wind blows into a slope.
   if (terrain != nullptr) {
-    // Stencil width from the site: the analytic ridges are smooth and use 2 m,
-    // the photofield heightfield has one sample per 20 m and needs more.
-    const float e = terrain->LiftStencil();
-    const float hx = (terrain->Height(pos.x + e, pos.y) - terrain->Height(pos.x - e, pos.y)) / (2 * e);
-    const float hy = (terrain->Height(pos.x, pos.y + e) - terrain->Height(pos.x, pos.y - e)) / (2 * e);
     // Air rises where the wind runs INTO the slope, i.e. along the gradient
     // (the uphill direction). Positive = lift, negative = the lee.
     const float lift = w.x * hx + w.y * hy;
@@ -154,9 +170,9 @@ Vec3 World::WindAt(const Vec3& pos) const {
   // Light turbulence: cheap pseudo-noise from position and wind strength.
   if (turbulence > 0.0f) {
     const float s = turbulence * 0.5f;
-    w.x += s * sinf(pos.x * 0.7f + pos.z * 0.31f) * cosf(pos.y * 0.53f);
-    w.y += s * sinf(pos.y * 0.61f - pos.z * 0.23f);
-    w.z += s * sinf(pos.x * 0.43f + pos.y * 0.37f);
+    w.x += s * Sin(pos.x * 0.7f + pos.z * 0.31f) * Cos(pos.y * 0.53f);
+    w.y += s * Sin(pos.y * 0.61f - pos.z * 0.23f);
+    w.z += s * Sin(pos.x * 0.43f + pos.y * 0.37f);
   }
   return w;
 }
@@ -172,7 +188,7 @@ float World::AirDensity(const Vec3& pos) const {
   const float M = 0.0289644f;
   const float R = 8.31447f;
   const float T = T0 - L * h;
-  const float p = p0 * powf(1.0f - L * h / T0, g * M / (R * L));
+  const float p = p0 * Pow(1.0f - L * h / T0, g * M / (R * L));
   return p * M / (R * T);
 }
 
@@ -297,7 +313,7 @@ void Glider::Update(float dt, const World& world) {
       const float airspeed = airVel.Length();
       if (airspeed > 2.0f) {
         const Vec3 vb = body_.rot.Transposed().RotateVec(airVel);
-        const float beta = atan2f(vb.y, vb.x);  // sideslip, 0 in a straight glide
+        const float beta = Atan2(vb.y, vb.x);  // sideslip, 0 in a straight glide
         static float cachedDensity = -1.0f;
         const float q = 0.5f * (cachedDensity > 0.0f ? cachedDensity : world.AirDensity(body_.pos)) *
                         airspeed * airspeed;
@@ -377,14 +393,24 @@ void Glider::ApplyPanelForces(float dt, const World& world, float airDensity, in
   s.control = ClampToRange(s.control, -p.controlClamp, p.controlClamp);
   s.flapAngle = s.control * p.degreesPerControl;
 
-  // --- aerofoil control extras
+  // --- aerofoil control extras (cached while the flap angle is unchanged)
   const float flapAngle = s.flapAngle + s.slopAngle;
+  if (flapAngle != s.aeroKey) {
+    const float clampedFlap = ClampToRange(flapAngle, -60.0f, 60.0f);
+    const float flapRad = DegreesToRadians(flapAngle);
+    s.aeroExtraCL = p.CLPerDegree * clampedFlap;
+    s.aeroExtraCM = p.CMPerDegree * clampedFlap;
+    s.aeroExtraCamber = flapRad * (1.0f - Square(2.0f * p.flapFraction - 1.0f));
+    s.aeroExtraCD = p.CDPerDegree * 45.0f * (1.0f - cosf(flapRad));
+    s.aeroExtraAngle = asinf(p.flapFraction * sinf(flapRad));
+    s.aeroKey = flapAngle;
+  }
   AerofoilControl ac;
-  ac.extraCL = p.CLPerDegree * ClampToRange(flapAngle, -60.0f, 60.0f);
-  ac.extraCM = p.CMPerDegree * ClampToRange(flapAngle, -60.0f, 60.0f);
-  ac.extraCamber = DegreesToRadians(flapAngle) * (1.0f - Square(2.0f * p.flapFraction - 1.0f));
-  ac.extraCD = p.CDPerDegree * 45.0f * (1.0f - cosf(DegreesToRadians(flapAngle)));
-  ac.extraAngle = asinf(p.flapFraction * sinf(DegreesToRadians(flapAngle)));
+  ac.extraCL = s.aeroExtraCL;
+  ac.extraCM = s.aeroExtraCM;
+  ac.extraCamber = s.aeroExtraCamber;
+  ac.extraCD = s.aeroExtraCD;
+  ac.extraAngle = s.aeroExtraAngle;
   ac.cdScale = def_->dragScale;
 
   // --- ground effect (AerofoilDefinition::ApplyForces)
@@ -416,20 +442,30 @@ void Glider::ApplyPanelForces(float dt, const World& world, float airDensity, in
     speedSq = Square(minSpeed);
     airflow.x = -minSpeed;
   }
-
-  float freeAirAR = p.aspectRatio;
-  {
-    const float beta = atan2f(fabsf(airflow.y), fabsf(airflow.x));
-    effectiveAR = AspectRatioInSideslip(effectiveAR, p.chord, beta);
-    freeAirAR = AspectRatioInSideslip(freeAirAR, p.chord, beta);
-  }
+  const float airspeed = sqrtf(speedSq);
 
   float tangential = sqrtf(Square(airflow.x) + Square(airflow.y));
   tangential = airflow.x > 0.0f ? tangential : -tangential;
-  float angleOfAttack = atan2f(airflow.z, -tangential);
+  float freeAirAR = p.aspectRatio;
+  {
+    // beta = atan2(|y|, |x|) in [0, pi/2]: sin/cos come straight from the
+    // airflow components, so no atan2 + trig pair is needed.
+    const float ax = fabsf(airflow.x), ay = fabsf(airflow.y);
+    const float aplane = fabsf(tangential);
+    const float cosBeta = aplane > 0.0f ? ax / aplane : 1.0f;
+    const float sinBeta = aplane > 0.0f ? ay / aplane : 0.0f;
+    effectiveAR = AspectRatioInSideslip(effectiveAR, p.chord, cosBeta, sinBeta);
+    freeAirAR = AspectRatioInSideslip(freeAirAR, p.chord, cosBeta, sinBeta);
+  }
+
+  float angleOfAttack = Atan2(airflow.z, -tangential);
+  const float invAirspeed = 1.0f / airspeed;
+  const float sinBase = airflow.z * invAirspeed;
+  const float cosBase = -tangential * invAirspeed;
 
   float CL, CD, CM, flying;
-  GetFlightData(a, p, ac, effectiveAR, speedSq, angleOfAttack, CL, CD, CM, flying);
+  GetFlightData(a, p, ac, effectiveAR, speedSq, airspeed, sinBase, cosBase, angleOfAttack, CL, CD,
+                CM, flying);
   s.lastAoA = angleOfAttack;
   s.prevFlying = flying;
 
@@ -445,7 +481,8 @@ void Glider::ApplyPanelForces(float dt, const World& world, float airDensity, in
   const float dragForce = p.area * dynamicPressure * CD;
   const float pitchingMoment = -CM * p.area * dynamicPressure * p.chord;
 
-  const Vec3 dragDir = s.tm.RotateVec(airflow.Normalised());
+  // airflowDir was already normalised above after the shadow adjustment.
+  const Vec3 dragDir = s.tm.RotateVec(airflowDir);
   const Vec3 rightDir = s.tm.RowZ().Cross(dragDir).Normalised();
   Vec3 liftDir = dragDir.Cross(rightDir).Normalised();
   if (airflow.x > 0.0f) liftDir = -liftDir;

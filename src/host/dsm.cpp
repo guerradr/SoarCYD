@@ -83,9 +83,18 @@ bool DsmPoll(dsm_state* s) {
   s->polls++;
 
   for (;;) {
-    while (len < (int)sizeof(buf) && Serial1.available() > 0) {
-      buf[len++] = (uint8_t)Serial1.read();
-      s->bytes++;
+    // Read the UART buffer in chunks: per-byte HardwareSerial::read() goes
+    // through the IDF UART driver once per byte and measured ~2.3 ms per
+    // rendered frame, while a 16-byte chunk read is one driver call.
+    while (len < (int)sizeof(buf)) {
+      const int avail = Serial1.available();
+      if (avail <= 0) break;
+      int want = (int)sizeof(buf) - len;
+      if (avail < want) want = avail;
+      const int n = (int)Serial1.read(buf + len, (size_t)want);
+      if (n <= 0) break;
+      len += n;
+      s->bytes += (uint32_t)n;
     }
     if (len < 16) break;
 

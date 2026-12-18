@@ -18,6 +18,9 @@ struct SbusState {
 };
 
 void SbusBegin();
+// Stop the S.Bus UART and its RX interrupt. Called while the DSM satellite is
+// streaming: an unused RX pin can float and burn interrupts for nothing.
+void SbusEnd();
 // Reads the UART; returns true when a new frame was parsed.
 bool SbusPoll(SbusState* s);
 // Raw channel 172..1811 -> -1024..1024 (centre 992).

@@ -15,7 +15,7 @@ Everything runs in the ESP32's internal memory.
 | CYD firmware builds (`cyd2usb`, `cyd2usb_release`) | verified on this PC |
 | Renderer + terrain + glider frame | verified on the PC (image above) and on the device (numeric frame dumps) |
 | Flight model (Weasel, plus two derived variants) | verified on the PC: stable glide, symmetric elevator response, 9 plane/site combinations fly |
-| Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, ~249 KB heap free, ~33-45 fps |
+| Runs on the CYD (COM5) | verified: boots, flies, auto-relaunch, ~215 KB heap free on flight sites, 20-24 fps steady (v0.39) |
 | DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
 | Touch settings menu, touch stick | verified on the CYD over the same code path a finger uses |
 | Display image quality | measured only as numbers (frame dumps); needs eyes on the panel for "does it look good" |
@@ -117,7 +117,8 @@ never blocks the game loop.
 
 The **attitude window** (top right, chase mode) is a second view from the same
 pilot eye aimed at the model: flat background, no ground, no horizon, just the
-model, so roll, pitch and yaw are readable at a glance. It costs 2.4 ms a frame.
+model, so roll, pitch and yaw are readable at a glance. It renders every other
+frame (about 2 ms a frame on average) and reuses the last buffer between renders.
 Switch views with the **VIEW** row in SETUP, or `V` on the serial console.
 
 

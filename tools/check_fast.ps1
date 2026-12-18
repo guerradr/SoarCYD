@@ -25,6 +25,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "photo projection/occlusion check failed" }
     python tools\photo_align.py
     if ($LASTEXITCODE -ne 0) { throw "photo alignment check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/physics_test.cpp src/content.cpp src/sim/flight.cpp src/terrain.cpp src/render/renderer.cpp -o pc/physics_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "physics test build failed" }
+    & ./pc/physics_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "physics trajectory/step-policy check failed" }
     & $zig c++ -std=c++17 -O2 -I src pc/wind_test.cpp src/sim/flight.cpp src/terrain.cpp src/render/renderer.cpp -o pc/wind_test.exe
     if ($LASTEXITCODE -ne 0) { throw "wind test build failed" }
     & ./pc/wind_test.exe

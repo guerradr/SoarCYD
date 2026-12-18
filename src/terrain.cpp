@@ -5,6 +5,7 @@
 
 #include "data/ds_heightmap.h"
 #include "render/renderer.h"
+#include "sim/fast_math.h"
 
 namespace {
 // --- The hills ------------------------------------------------------------
@@ -164,17 +165,58 @@ void AddPhotoOccluder(Renderer& r, const Camera& cam) {
   const float kRadius = 500.0f;
   const int lastCell = kSize - 2;
   const float camx = cam.pos.x, camy = cam.pos.y, camz = cam.pos.z;
-  int i0 = (int)floorf((camx - kRadius - kOrigin) / kDx) - 1;
-  int i1 = (int)ceilf((camx + kRadius - kOrigin) / kDx) + 1;
-  int j0 = (int)floorf((camy - kRadius - kOrigin) / kDx) - 1;
-  int j1 = (int)ceilf((camy + kRadius - kOrigin) / kDx) + 1;
+  const float tanY = tanf(cam.fovY * 0.5f);
+  const float tanX = tanY * ((float)SCR_W / (float)SCR_H);
+  // Restrict the grid scan to a conservative visible region instead of the
+  // whole 2500-cell 500 m square: the view wedge (or full circle when the
+  // camera is steep/wide), plus a 40 m square around the eye for near cells
+  // (a 15 m cell's angular half-width is covered by the 0.40 rad margin).
+  float xmin = camx - kRadius, xmax = camx + kRadius;
+  float ymin = camy - kRadius, ymax = camy + kRadius;
+  const float flen = sqrtf(cam.forward.x * cam.forward.x + cam.forward.y * cam.forward.y);
+  if (flen >= 0.05f) {
+    const float dmin = flen - tanY * fabsf(cam.forward.z);
+    if (dmin > 0.03f) {
+      const float halfAz = atan2f(tanX, dmin) + 0.40f;
+      if (halfAz <= 1.50f) {
+        const float yaw = atan2f(cam.forward.y, cam.forward.x);
+        xmin = camx - 40.0f;
+        xmax = camx + 40.0f;
+        ymin = camy - 40.0f;
+        ymax = camy + 40.0f;
+        for (int k = 0; k != 2; ++k) {
+          const float a = yaw + (k == 0 ? -halfAz : halfAz);
+          const float ex = camx + kRadius * cosf(a), ey = camy + kRadius * sinf(a);
+          xmin = Minimum(xmin, ex);
+          xmax = Maximum(xmax, ex);
+          ymin = Minimum(ymin, ey);
+          ymax = Maximum(ymax, ey);
+        }
+        for (int k = 0; k != 4; ++k) {
+          const float a = k * 1.57079633f;
+          float d = a - yaw;
+          while (d > 3.14159265f) d -= 6.2831853f;
+          while (d < -3.14159265f) d += 6.2831853f;
+          if (fabsf(d) <= halfAz) {
+            const float ex = camx + kRadius * cosf(a), ey = camy + kRadius * sinf(a);
+            xmin = Minimum(xmin, ex);
+            xmax = Maximum(xmax, ex);
+            ymin = Minimum(ymin, ey);
+            ymax = Maximum(ymax, ey);
+          }
+        }
+      }
+    }
+  }
+  int i0 = (int)floorf((xmin - 15.0f - kOrigin) / kDx);
+  int i1 = (int)ceilf((xmax + 15.0f - kOrigin) / kDx);
+  int j0 = (int)floorf((ymin - 15.0f - kOrigin) / kDx);
+  int j1 = (int)ceilf((ymax + 15.0f - kOrigin) / kDx);
   i0 = ClampToRange(i0, 0, lastCell);
   i1 = ClampToRange(i1, 0, lastCell);
   j0 = ClampToRange(j0, 0, lastCell);
   j1 = ClampToRange(j1, 0, lastCell);
   const int iNode1 = i1 + 1;
-  const float tanY = tanf(cam.fovY * 0.5f);
-  const float tanX = tanY * ((float)SCR_W / (float)SCR_H);
   const float r0x = cam.view.r0.x, r0y = cam.view.r0.y, r0z = cam.view.r0.z;
   const float r1x = cam.view.r1.x, r1y = cam.view.r1.y, r1z = cam.view.r1.z;
   const float r2x = cam.view.r2.x, r2y = cam.view.r2.y, r2z = cam.view.r2.z;
@@ -411,6 +453,43 @@ void Terrain::SetStyle(int index) {
 float Terrain::Height(float x, float y) const {
   if (Style().photoHeightfield) return HeightfieldHeight(x, y);
   return RidgeHeight(Style(), x, y);
+}
+
+//==============================================================================
+float Terrain::HeightAndGradient(float x, float y, float* gx, float* gy) const {
+  const TerrainStyle& st = Style();
+  if (st.photoHeightfield) {
+    // Keep the exact finite-difference stencil the heightfield used: its
+    // 20 m bilinear cells have discontinuous cell slopes, and the old 15 m
+    // sample is what the collision/lift calibration was measured with.
+    const float e = LiftStencil();
+    const float h = HeightfieldHeight(x, y);
+    *gx = (HeightfieldHeight(x + e, y) - HeightfieldHeight(x - e, y)) / (2.0f * e);
+    *gy = (HeightfieldHeight(x, y + e) - HeightfieldHeight(x, y - e)) / (2.0f * e);
+    return h;
+  }
+  // One reciprocal pair and one fast exp2 per call; the finite-difference
+  // correction below matches the old 2 m stencil without four extra expf:
+  //   (H(x+e)-H(x-e)) / 2e = H(x) * (-2x/s^2) * exp(-e^2/s^2) * sinh(u)/u,
+  // with u = 2xe/s^2 (e = 2 m). Accurate to ~1e-6 relative.
+  const float invX2 = 1.0f / (st.scaleX * st.scaleX);
+  const float invY2 = 1.0f / (st.scaleY * st.scaleY);
+  const float neg = -(x * x * invX2 + y * y * invY2);
+  const float h = st.height * fastmath::Exp2(neg * 1.4426950408889634f);
+  const float ex = 4.0f * invX2;  // e^2 / sx^2
+  const float ey = 4.0f * invY2;
+  const float ux = 4.0f * x * invX2;
+  const float uy = 4.0f * y * invY2;
+  const float ux2 = ux * ux, uy2 = uy * uy;
+  const float shx = 1.0f + ux2 * (1.0f / 6.0f + ux2 * (1.0f / 120.0f +
+              ux2 * (1.0f / 5040.0f + ux2 * (1.0f / 362880.0f))));
+  const float shy = 1.0f + uy2 * (1.0f / 6.0f + uy2 * (1.0f / 120.0f +
+              uy2 * (1.0f / 5040.0f + uy2 * (1.0f / 362880.0f))));
+  const float expx = 1.0f - ex + 0.5f * ex * ex - ex * ex * ex / 6.0f;
+  const float expy = 1.0f - ey + 0.5f * ey * ey - ey * ey * ey / 6.0f;
+  *gx = h * (-2.0f * x * invX2) * expx * shx;
+  *gy = h * (-2.0f * y * invY2) * expy * shy;
+  return h;
 }
 
 //==============================================================================

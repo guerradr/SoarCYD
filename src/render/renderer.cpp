@@ -527,6 +527,8 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
     switch (o.kind) {
       case Overlay::OV_TEXT: {
         const int s = o.scale;
+        // Reject the whole string for bands it cannot touch (most bands).
+        if (o.y + 7 * s <= bandY || o.y >= bandY + bandH) break;
         int cx = o.x;
         for (const char* p = o.text; *p != 0; ++p) {
           const uint8_t ch = (uint8_t)*p;
@@ -561,9 +563,10 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
         break;
       }
       case Overlay::OV_LINE: {
+        const int th = o.scale;
+        if (Maximum(o.y, o.h) + th <= bandY || Minimum(o.y, o.h) >= bandY + bandH) break;
         int x = o.x, y = o.y;
         const int x1 = o.w, y1 = o.h;
-        const int th = o.scale;
         const int dx = abs(x1 - x), sx = x < x1 ? 1 : -1;
         const int dy = -abs(y1 - y), sy = y < y1 ? 1 : -1;
         int err = dx + dy;
@@ -611,6 +614,7 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
       }
       case Overlay::OV_IMAGE: {
         if (!o.img) break;
+        if (o.y + o.h <= bandY || o.y >= bandY + bandH) break;
         for (int sy = 0; sy != o.h; ++sy) {
           const int y = o.y + sy;
           if (y < bandY || y >= bandY + bandH) continue;
@@ -815,6 +819,7 @@ void Renderer::Flush() {
   const bool photoOk =
       photo_ != nullptr && photo_->cell != nullptr && photo_->az > 0 && photo_->el > 0;
   bool photoFast = false;
+  bool photoRowPair = false;
   int photoCellsX = 0, photoCellsY = 0;
   float photoDx = 1.0f, photoDy = 1.0f;
   float photoCp = 1.0f, photoSp = 0.0f;
@@ -830,6 +835,15 @@ void Renderer::Flush() {
     // The grid covers the whole screen; only cells flagged exact (around a
     // pole singularity in steep views) bypass it for per-pixel exact rays.
     photoFast = w_ == SCR_W && h_ == SCR_H;
+    // When one elevation texel is at least ~1.55 screen rows tall (the
+    // full-sphere MtnPhoto table and the 0.9-lens photo sites), sampling every
+    // second row and copying the pair is at the photograph's own vertical
+    // resolution and nearly halves the photo fill cost. Larger lenses (where
+    // texels shrink towards 1 px) keep per-row sampling.
+    const float elSpanAll = photo_->elTop - photo_->elBottom;
+    const float texelRows = elSpanAll > 0.0f ? (elSpanAll / (float)photo_->el) * ((float)h_ / cam_.fovY)
+                                             : 0.0f;
+    photoRowPair = photoFast && texelRows >= 1.55f && (h_ & 1) == 0;
     photoCp = cosf(pitch);
     photoSp = sinf(pitch);
     photoAzScaleBins = (float)photo_->az / 6.2831853f;
@@ -925,16 +939,29 @@ void Renderer::Flush() {
       uint16_t* dst = colour + row * w_;
       const uint16_t farC = BackdropColourAtRow(y);
       if (photoOk) {
+        // Vertical pair reuse: row y+1 copies this row's photo pixels. Band
+        // starts are multiples of 16 (even), so odd rows always have row-1
+        // already filled in the same band.
+        if (photoRowPair && (y & 1)) {
+          memcpy(dst, colour + (row - 1) * w_, (size_t)w_ * sizeof(uint16_t));
+          continue;
+        }
         const uint8_t* cellBase = photo_->cell;
         const uint16_t* pal = photo_->palette;
         const int azBins = photo_->az;
         const int elBins = photo_->el;
         if (photoFast) {
           // Interpolate the two knot rows down to this row once, then each
-          // pixel is two bilinear lookups in fixed-point bin units.
+          // pixel is two bilinear lookups in fixed-point bin units. With
+          // vertical pairing the sample is at the midpoint of rows y and y+1
+          // (continuous coordinate y+1), keeping the duplicated colour unbiased.
           const int j0 = y >> kPhotoSpacingShift;
-          const int fy = (int)((((unsigned)y & (kPhotoSpacing - 1)) << (8 - kPhotoSpacingShift)) +
-                               (1 << (7 - kPhotoSpacingShift)));
+          const int fy = photoRowPair
+                             ? (int)((((unsigned)y & (kPhotoSpacing - 1)) + 1)
+                                     << (8 - kPhotoSpacingShift))
+                             : (int)((((unsigned)y & (kPhotoSpacing - 1))
+                                      << (8 - kPhotoSpacingShift)) +
+                                     (1 << (7 - kPhotoSpacingShift)));
           for (int i = 0; i <= photoCellsX; ++i) {
             const int32_t a0 = sPhotoAzK[j0][i], a1 = sPhotoAzK[j0 + 1][i];
             photoRowAz[i] = a0 + (((a1 - a0) * fy + 128) >> 8);
@@ -946,7 +973,8 @@ void Renderer::Flush() {
           // halving the flash index+palette loads is worth ~15 ms on the CYD.
           // Cells flagged exact (around a pole) evaluate every pixel instead.
           const uint32_t exactMask = sPhotoExactMask[j0];
-          const float rowB = (cy - ((float)y + 0.5f)) / focal;
+          const float rowY = photoRowPair ? ((float)y + 1.0f) : ((float)y + 0.5f);
+          const float rowB = (cy - rowY) / focal;
           const float rowD = photoCp - rowB * photoSp;
           const float rowV = photoSp + rowB * photoCp;
           const int azTurn = azBins << 8;  // +1 turn keeps the shift non-negative

@@ -26,6 +26,7 @@
 #include "render/glider_view.h"
 #include "render/renderer.h"
 #include "sim/flight.h"
+#include "sim/step_policy.h"
 #include "terrain.h"
 #include "ui/menu.h"
 #include "ui/radio_page.h"
@@ -512,8 +513,23 @@ static const uint32_t kMenuIdleMs = 30000;
 //------------------------------------------------------------------------------
 static void read_input(bool crashed) {
   // DSM2 satellite on GPIO 27 first, then S.Bus on GPIO 22, then touch.
+  // While DSM frames are live the unused S.Bus UART is shut down: a floating
+  // RX pin otherwise generates interrupts/bytes and costs ~2.5 ms a frame.
   DsmPoll(&dsm);
-  SbusPoll(&sbus);
+  static bool sbusOn = true;
+  if (dsm.valid) {
+    if (sbusOn) {
+      SbusEnd();
+      sbusOn = false;
+      sbus.valid = false;
+    }
+  } else {
+    if (!sbusOn) {
+      SbusBegin();
+      sbusOn = true;
+    }
+    SbusPoll(&sbus);
+  }
   channels[0] = channels[1] = channels[2] = channels[3] = 0.0f;
   rcValid = false;
   uint16_t raw[4] = {992, 992, 992, 992};
@@ -806,7 +822,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.38 ===");
+  Serial.println("=== PicaSim CYD 0.39 ===");
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());
@@ -962,17 +978,22 @@ void loop() {
   radioPage.SetBind(&bindWiz);
 
   static uint32_t lastUs = micros();
-  static float accum = 0;
   static float fps = 0, fpsAccum = 0;
   static uint32_t fpsFrames = 0;
   static float vario = 0;
   static uint32_t buildUs = 0, flushUs = 0, timedFrames = 0;
   static uint32_t rasterUs = 0, pushUs = 0, pipUs = 0, inputUs = 0, loopUs = 0;
+  static uint32_t physUs = 0, physSteps = 0;
+  static PhysicsStepper stepper;
+  static uint32_t pipCycle = 0;
+  static int pipLastSetting = -1;
 
   const uint32_t nowUs = micros();
   const float realDt = (nowUs - lastUs) * 1e-6f;
   lastUs = nowUs;
-  float dt = ClampToRange(realDt, 0.0f, 0.05f);
+  // Camera/visual smoothing uses the frame time (capped); flight physics takes
+  // fixed 100 Hz steps from the full wall time via PhysicsStepper.
+  const float frameDt = ClampToRange(realDt, 0.0f, PhysicsStepper::kMaxFrameDt);
 
   const uint32_t tIn0 = micros();
   read_input(glider.Crashed());
@@ -1001,20 +1022,18 @@ void loop() {
     Serial.println("[menu] closed after idle");
   }
   if (!menu.IsOpen() && !radioPage.IsOpen()) {
-    accum += dt;
-    int steps = 0;
-    while (accum >= PHYS_DT && steps < 10) {
-      glider.Update(PHYS_DT, world);
-      accum -= PHYS_DT;
-      ++steps;
-    }
-    if (steps == 0 && accum > PHYS_DT * 10) accum = 0;  // fell behind: drop time
+    const int steps = stepper.Advance(realDt, PHYS_DT);
+    const uint32_t tPhys0 = micros();
+    for (int i = 0; i != steps; ++i) glider.Update(PHYS_DT, world);
+    physUs += micros() - tPhys0;
+    physSteps += (uint32_t)steps;
+    const float simDt = (float)steps * PHYS_DT;
 
     vario = vario * 0.95f + glider.Body().vel.z * 0.05f;
-    update_camera(dt);
+    update_camera(frameDt);
     // The air moves with the wind, and the flight clock runs while flying.
-    thermals.Update(dt, world.wind);
-    score.Update(dt);
+    thermals.Update(simDt, world.wind);
+    score.Update(simDt);
     if (glider.Crashed() && score.running) {
       const bool beat = score.Stop();
       save_settings();
@@ -1036,8 +1055,14 @@ void loop() {
   const uint32_t tBuild = micros();
   // The attitude window is rendered first, into its own buffer, using this same
   // renderer (a second instance would cost ~34 KB of DRAM we do not have).
+  // The attitude window is a small secondary view: render it every other
+  // frame (immediately when switched on) and reuse the last buffer between
+  // renders, halving its cost without flicker.
+  const bool pipSettingChanged = settings.pip != pipLastSetting;
+  pipLastSetting = settings.pip;
   const uint32_t tPip0 = micros();
-  render_pip(renderer);
+  if (settings.pip == 0 && (pipSettingChanged || (pipCycle & 1u) == 0)) render_pip(renderer);
+  pipCycle++;
   pipUs += micros() - tPip0;
   renderer.Begin(camera, display);
   renderer.SetSky(style.skyTop, style.skyHorizon);
@@ -1103,7 +1128,7 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog > 1000) {
     lastLog = millis();
-    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f flush %.1f (raster %.1f push %.1f pip %.1f) in %.1f loop %.1f ms | z %u/%u\n",
+    Serial.printf("[sim] pos %.1f %.1f %.1f speed %.1f heap %u stack %u fps %.0f | %s frames %u resync %u hi %d ch %u %u %u %u | tris %d cl %d drop %d verts %d | air %+.1f | build %.1f flush %.1f (raster %.1f push %.1f pip %.1f phys %.2f) in %.1f loop %.1f ms | z %u/%u\n",
                   glider.Body().pos.x, glider.Body().pos.y, glider.Body().pos.z, glider.Speed(),
                   ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(NULL), fps,
                   inputName,
@@ -1120,10 +1145,12 @@ void loop() {
                   timedFrames ? rasterUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? pushUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? pipUs / 1000.0f / timedFrames : 0.0f,
+                  physSteps ? (float)physUs / 1000.0f / (float)physSteps : 0.0f,
                   timedFrames ? inputUs / 1000.0f / timedFrames : 0.0f,
                   timedFrames ? loopUs / 1000.0f / timedFrames : 0.0f,
                   (unsigned)renderer.RasterPassed(), (unsigned)renderer.RasterRejected());
     buildUs = flushUs = rasterUs = pushUs = pipUs = inputUs = loopUs = 0;
+    physUs = physSteps = 0;
     timedFrames = 0;
   }
 #endif

@@ -1249,3 +1249,82 @@ Implemented and verified; tag `v0.38-radio-presets`.
   `AIL CH1 -8`, `ELE CH2 INV -5`, `RUD CH4 -8`, `THR CH3 -1024`: sticks
   centred, throttle low, no pinned elevator (the pre-v0.38 bug put low
   throttle on ELE).
+
+### v0.39 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.39-frame-budget`.
+
+**Changes**
+- `src/sim/fast_math.h` (new): hardware-float `Atan2` (degree-5 minimax,
+  4.9e-6 rad), `Sin`/`Cos` (degree-13 odd polynomial + Cody-Waite 2*pi split),
+  `Log2`/`Exp2`/`Pow` polynomials. ESP32 benchmark (`K`, removed): sqrt
+  434 ns, libm powf 2770 ns, expf 1090 ns, sinf 1020 ns, atan2f 1209 ns;
+  fast pow 608 ns, fast sin 359 ns, fast atan2 564 ns.
+- `src/sim/flight.cpp/.h`: skipped the stall-drag expf when the aerofoil graph
+  reports attached flow (turbulentDrag = 0); reused the airflow unit vector
+  for drag, one cos/sin pair for both aspect ratios (sideslip sin/cos straight
+  from airflow components, no atan2), cached per-panel flap aero extras while
+  flapAngle is unchanged, reused the sin/cos of angle of attack when no flap
+  delta is added, and replaced per-panel libm powf/atan2f/sinf with fast math.
+  Wind is still sampled at every panel's own position: sampling once at the
+  body changed turbulence phase enough to diverge >0.18 m over 20 s, so that
+  attempt was reverted.
+- `src/terrain.cpp/.h`: `Terrain::HeightAndGradient` computes the analytic
+  ridge height with one fast exp2 and the old 2 m finite-difference gradient
+  analytically via the exp(-e^2/s^2)*sinh(u)/u series (no extra expf);
+  heightfield sites keep the exact 15 m finite-difference stencil.
+- `src/sim/step_policy.h` (new) + `src/main.cpp`: `PhysicsStepper` accumulates
+  the full frame wall time (capped at 0.25 s only as a spiral guard) and runs
+  100 Hz fixed steps from it, so flight advances in real time instead of the
+  old 0.05 s dt clamp (75% speed at 15 fps). Flight clock and thermals advance
+  by the actual simulated time; camera smoothing uses frame time.
+- Attitude PIP renders every other frame and immediately when switched on,
+  reusing its buffer between renders.
+- Renderer: bands reject text/image/line overlays that cannot touch them
+  (most bands); photo fill uses vertical 2-row reuse when a table elevation
+  texel is >= 1.55 screen rows tall (samples at the pair midpoint; MtnPhoto
+  and 0.9-lens photo sites), nearly halving photo fill; heightfield occluder
+  grid scan restricted to a conservative view-wedge bounding box (plus a 40 m
+  square around the eye and 0.40 rad angular margin) instead of the full
+  2500-cell 500 m square.
+- `src/host/dsm.cpp`: non-blocking chunk reads via `Serial1.read(buf, n)`
+  instead of per-byte `read()` (IDF UART driver call per byte cost ~2.3 ms a
+  frame). `src/host/sbus.cpp`: `SbusEnd`; main shuts the unused S.Bus UART
+  down while DSM frames are live and re-enables it on DSM timeout.
+- `pc/physics_test.cpp` (added to `tools/check_fast.ps1`): P1 reference
+  trajectories over 20 s for Weasel Meadow/Alpine, Ridge Coast, Micro
+  Mountains, ASW15 Meadow, Weasel Meadow input and Weasel MtnPhoto against the
+  pre-optimisation baseline; P2 15 fps stepping test; P3 long-stall cap.
+- Boot banner 0.39.
+
+**Verification**
+- `tools\\check_fast.ps1`: exit 0 (all existing gates plus physics_test).
+- `pc/physics_test.exe`: P1 PASS worst pos 0.0303 m (Weasel Alpine), worst
+  speed 0.0027 m/s (limits 0.05 / 0.01); P2 PASS 10.000 s flight in 10.0 s
+  wall at 15 fps, 6..7 steps/frame, dropped 0; P3 PASS 5 s stall -> 24 steps
+  (cap 30), total 6.25 s.
+- `pc/photo_test.exe`: all P1-P4b still pass with row pairing (worst dot
+  0.84/1.04 px, P4b occlusion unchanged); C14/photo_align unchanged pass.
+- Device physics: standalone `Glider::Update` microbench 443-451 us/step after
+  optimisation (vs 0.78-0.94 ms/step in-frame baseline before). In-frame
+  `[sim] phys` after is 0.61-0.81 ms/step on the analytic sites and 1.05 ms on
+  MtnPhoto (I-cache pressure across the render frame accounts for the
+  difference from the tight-loop benchmark).
+- Device steady `[sim]` table (COM5, current build; fps/build/raster/push/pip/
+  phys/in/loop ms):
+
+  | Site | v0.36 fps / raster | v0.39 fps | build | raster | push | pip | phys/step | in | loop |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | Meadow | 15 / 14.1 | 23 | 9.1 | 8.2 | 20.3 | 2.0 | 0.77 | 0.4 | 44.1 |
+  | Alpine | n/a | 24 | 9.1 | 8.3 | 20.3 | 2.1 | 0.72 | 0.4 | 43.4 |
+  | Coast | 15 / 16.7 | 23 | 9.4 | 8.2 | 20.3 | 2.0 | 0.77 | 0.4 | 44.4 |
+  | Field | 17 / 10.0 | 24 | 5.7 | 9.5 | 20.3 | 2.2 | 0.81 | 0.4 | 41.6 |
+  | Mountains | n/a | 22 | 9.2 | 11.9 | 20.3 | 1.9 | 0.61 | 0.4 | 47.4 |
+  | MtnPhoto | 15 / 16.2 | 20 | 7.5 | 15.3 | 20.7 | 1.9 | 1.05 | 0.5 | 52.4 |
+
+  MtnPhoto sits right on the 20 fps target (loop average includes launch
+  frames); panel push (~20.3 ms) is now the single largest fixed cost and is
+  the reason v0.43's optional push overlap stays on the roadmap. MtnPhoto
+  frame dump `pc\\device_v039_mtn.png` verified after vertical row pairing.
+  Radio/RC on device: DSM frames continue at ~91/s, resync 0; input dropped
+  from 2.5 ms to 0.4 ms/frame with chunk reads and S.Bus gating.

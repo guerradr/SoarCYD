@@ -65,6 +65,10 @@ class Terrain {
 
   // Ground height in metres at a world position.
   float Height(float x, float y) const;
+  // Height and local gradient in one call: the analytic sites share one expf
+  // between them, which removes four height evaluations from every panel's
+  // per-step wind lookup.
+  float HeightAndGradient(float x, float y, float* gx, float* gy) const;
   // Local gradient (dh/dx, dh/dy) - used for slope lift and shading.
   void Gradient(float x, float y, float* gx, float* gy) const;
   // Half-width of the stencil the slope lift uses. The heightfield stores one
