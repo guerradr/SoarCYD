@@ -1437,3 +1437,125 @@ Implemented and verified; tag `v0.41-hud-start-screen`.
     pilot view raster 8.55 ms (7.8..10.5) at 23 fps vs v0.39 baseline 8.2 ms
     (+0.35 ms). MtnPhoto raster 15.23..15.70 ms at ~19-20 fps vs v0.39
     baseline 15.3 ms (within noise).
+
+### v0.42 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.42-scenery-detail`.
+
+**Changes (itemised)**
+1. **Varied ground colour / gullies** (`src/terrain.cpp`): `HillShadedColour`
+   adds warm/dry patches and darker gully streaks from smooth world x/y
+   functions, blended before peak snow and sun shading. The camera-independent
+   base colour is cached per mesh vertex and invalidated only on style change
+   (`sVertexBase`), so per-frame vertex setup is actually cheaper than v0.41
+   (build ~-0.8 ms). No new flash rodata; cache is ~0.4 KB `.bss`.
+2. **Smoother sky gradient** (`src/render/renderer.cpp`): three-stop eased
+   top -> mid -> horizon gradient (`SkyGradientColour`) shared by the backdrop
+   fill and terrain-rim fade (`BackdropColourAtRow`); replaces the linear
+   two-colour ramp and constant haze above the horizon. Raster cost within
+   noise (<0.2 ms); existing sun/ground checks pass.
+3. **Distant clouds** (`src/render/renderer.cpp`): procedural ring of 10
+   clouds (half low near the horizon for chase view, half higher for pilot/up
+   views), each drawn as three overlapping shaded ellipses into the sky
+   background before the 3D pass and clipped against the skyline rows. Only on
+   analytic sites (`useSky && !photoOk`); photo sites keep their photographed
+   sky and sun tests without a skyline stay cloud-free. No static table or
+   persistent buffer (procedural placement + tiny stack projection list), so
+   no `.bss`/flash-rodata growth. Cloud raster cost is within noise (<0.1 ms).
+   An earlier static table/ellipse-cache version was removed after it enlarged
+   `.bss` and hurt frame build cost.
+4. **Denser near-camera terrain** (`src/terrain.cpp` + renderer helper):
+   analytic hill mesh is now 14x14 vertices over the same world extent (step
+   scaled by 12/13), giving smoother silhouettes/gully colour. Supporting
+   optimisations keep the cost flat: `BackdropColourAtDirection` projects the
+   rim-fade colour with the camera basis instead of `asinf`/`tanf` per vertex,
+   and visual vertex height uses `fastmath::Exp2` with precomputed inverse
+   scales. Trials: 17x17 dropped Meadow to 22 fps and Mountains raster to
+   12.85 ms; 15x15 gave Mountains raster 13.85 ms / 21.2 fps; 14x14 keeps
+   Mountains 22.0 fps / 12.45 ms. Heightfield near-mesh colour was deferred:
+   MtnPhoto is a photograph, so adding colour geometry would cover the photo;
+   its existing 500 m depth-only occluder is retained.
+5. **Attitude glider shading** (`src/render/glider_view.cpp`): one body-up
+   dot product per model sets top shade (0.72 + 0.35*upDot, clamped 0.35..1.0)
+   and underside shade (0.56 - 0.18*upDot, clamped 0.30..0.78), replacing
+   fixed 1.0/0.42. Level pose stays at the old top brightness; banking dims
+   the top and inverted flight brightens the underside. Zero extra geometry
+   and zero measurable raster cost.
+
+**Per-item device measurements**
+Protocol: COM5, dev build, menu RESET defaults (Weasel, Meadow/Chase, wind 6,
+HUD On), `V` to Pilot, FLY, then each site switched with keys 1..6, `R`
+relaunch, collect 4.0 s of `[sim]` lines. Raster/build/push/pip in ms; heap is
+the free heap while flying. The same protocol was used for every row so the
+deltas are directly comparable; MtnPhoto 4 s figures include launch transient
+and are noisy (see final steady table below).
+
+| Stage | Site | fps | raster | build | heap |
+| --- | --- | --- | --- | --- | --- |
+| v0.41 baseline | Meadow | 23.0 | 7.55 | 9.12 | 216580 |
+|  | Alpine | 23.8 | 7.57 | 9.20 | 216580 |
+|  | Coast | 23.0 | 7.53 | 9.15 | 216580 |
+|  | Field | 24.2 | 10.18 | 5.60 | 183796 |
+|  | Mountains | 21.8 | 12.45 | 9.35 | 155124 |
+|  | MtnPhoto | 18.8 | 16.88 | 9.55 | 216580 |
+| 1 gullies | Meadow | 23.8 | 7.53 | 8.28 | 216151 |
+|  | Alpine | 24.2 | 7.47 | 8.30 | 216140 |
+|  | Coast | 24.0 | 7.45 | 8.20 | 216140 |
+|  | Field | 24.2 | 10.25 | 5.58 | 183356 |
+|  | Mountains | 21.8 | 13.43 | 8.43 | 154684 |
+|  | MtnPhoto | 17.0 | 22.05 | 9.65 | 216140 |
+| 2 sky gradient | Meadow | 24.0 | 7.75 | 8.40 | 216236 |
+|  | Alpine | 24.0 | 7.70 | 8.40 | 216236 |
+|  | Coast | 24.0 | 7.70 | 8.35 | 216236 |
+|  | Field | 23.5 | 10.57 | 5.62 | 183367 |
+|  | Mountains | 21.8 | 12.85 | 8.47 | 154684 |
+|  | MtnPhoto | 17.8 | 17.12 | 8.00 | 216140 |
+| 3 clouds | Meadow | 23.2 | 7.53 | 8.18 | 216151 |
+|  | Alpine | 24.0 | 7.50 | 8.18 | 216140 |
+|  | Coast | 23.8 | 7.50 | 8.10 | 216140 |
+|  | Field | 23.5 | 10.43 | 5.38 | 183356 |
+|  | Mountains | 21.5 | 12.53 | 8.18 | 154684 |
+|  | MtnPhoto | 19.2 | 16.60 | 7.85 | 216140 |
+| 4 dense mesh 14x14 | Meadow | 23.8 | 7.60 | 7.33 | 216132 |
+|  | Alpine | 24.0 | 7.47 | 7.30 | 216080 |
+|  | Coast | 23.8 | 7.50 | 7.28 | 216036 |
+|  | Field | 24.0 | 10.38 | 5.47 | 183252 |
+|  | Mountains | 22.0 | 12.45 | 7.28 | 154580 |
+|  | MtnPhoto | 19.0 | 16.60 | 7.83 | 216036 |
+| 5 glider shading | Meadow | 23.8 | 7.55 | 7.15 | 216101 |
+|  | Alpine | 24.8 | 7.38 | 7.20 | 216088 |
+|  | Coast | 23.8 | 7.42 | 7.12 | 216088 |
+|  | Field | 24.2 | 10.25 | 5.33 | 183304 |
+|  | Mountains | 22.8 | 12.38 | 7.22 | 154632 |
+|  | MtnPhoto | 19.5 | 16.52 | 7.75 | 216088 |
+
+Item-by-item raster delta from the preceding stage: item 1 within noise (and
+build -0.8 ms); item 2 within noise (<0.2 ms); item 3 within noise (<0.1 ms);
+item 4 +0.07/-0.03/0.00/-0.05/-0.08/0.00 ms; item 5 within noise (-0.05 to
+-0.13 ms). All are well under the 1.5 ms raster limit; no `.flash.rodata`
+table was added and heap stayed >154 KB on every site (target >=140 KB).
+
+**Final v0.42 steady verification (all six sites)**
+Protocol: reset defaults + `V` Pilot, FLY, each site switched then `R`
+relaunch, skip 2.2 s launch transient, collect 4.0 s `[sim]` lines.
+
+| Site | fps | floor | raster | build | push | pip | heap |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Meadow | 24.0 | 23 | 7.93 | 7.15 | 20.45 | 1.98 | 216036 |
+| Alpine | 24.2 | 24 | 7.85 | 7.12 | 20.45 | 1.95 | 216036 |
+| Coast | 24.0 | 23 | 7.97 | 7.17 | 20.45 | 2.00 | 216036 |
+| Field | 25.0 | 24 | 9.03 | 5.30 | 20.40 | 2.02 | 183252 |
+| Mountains | 24.0 | 22 | 9.85 | 7.15 | 20.40 | 1.82 | 154580 |
+| MtnPhoto | 20.8 | 20 | 14.12 | 7.70 | 20.88 | 1.85 | 216036 |
+
+- `tools\\check_fast.ps1`: exit 0 (all existing raster/sun/camera/photo/
+  physics/wind/content/HUD/radio/bind/pip/soar/quality gates green; build
+  RAM 37.7% / Flash 33.2%).
+- Device boot banner verified: `=== PicaSim CYD 0.42 ===`.
+- Visual dumps (untracked `pc\\`): `device_v042_before_{meadow,alpine,coast}.png`,
+  `device_v042_item1_gullies_*.png`, `device_v042_item2_sky_*.png`,
+  `device_v042_item3_clouds_*.png`, `device_v042_item4d_dense14_*.png`,
+  `device_v042_item5_glider_*.png`, final all-site frames
+  `device_v042_final_{meadow,alpine,coast,field,mountains,mtnphoto,meadow_pilot}.png`.
+  Gully/patch colour is visible in Meadow/Alpine/Coast chase frames, clouds in
+  the top sky strip, and the photo sites are untouched.

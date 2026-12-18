@@ -135,6 +135,9 @@ class Renderer {
   // cannot show as a seam against the sky or the distant ranges.
   uint16_t BackdropColourAtRow(int y) const;
   uint16_t BackdropColourAtElevation(float elevation) const;
+  // Backdrop colour of a world vector from the camera (terrain rim fade),
+  // projecting with the camera basis instead of asin/tan per vertex.
+  uint16_t BackdropColourAtDirection(const Vec3& rel) const;
 
   // Overlays drawn on top of the 3D image inside the bands (no flicker).
   void Text(int x, int y, const char* text, uint16_t colour, uint8_t scale = 2);

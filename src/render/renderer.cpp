@@ -44,6 +44,29 @@ inline uint16_t Lerp565(uint16_t a, uint16_t b, float t) {
   return (uint16_t)((r << 11) | (g << 5) | bl);
 }
 
+// v0.42 item 2: smooth three-stop sky gradient. A linear top->horizon ramp
+// looked flat and banded; this eases into a richer mid-sky and a softer
+// horizon haze, and is shared by the backdrop fill and the terrain rim fade so
+// the two never disagree at the silhouette.
+inline uint16_t SkyGradientColour(uint16_t top, uint16_t horizon, float t) {
+  if (t <= 0.0f) return top;
+  if (t >= 1.0f) return horizon;
+  const float u = t * (0.35f + 0.65f * t);
+  const uint16_t mid = Lerp565(top, horizon, 0.45f);
+  if (u < 0.62f) return Lerp565(top, mid, u * (1.0f / 0.62f));
+  return Lerp565(mid, horizon, (u - 0.62f) * (1.0f / 0.38f));
+}
+
+// v0.42 item 3: a handful of distant clouds in the analytic sky. Positions and
+// sizes are generated procedurally around the horizon (no flash rodata table,
+// no persistent buffer); the per-frame projection list is a tiny stack array.
+// Clouds are painted into the sky background before the 3D pass and clipped
+// against the skyline rows, so terrain and the sun obscure them correctly;
+// photo sites keep their own photographed clouds.
+struct CloudScreen {
+  float cx, cy, rx, ry;
+};
+
 // Fast atan2 for the exact fallback cells near a pole. A degree-3 minimax
 // polynomial for atan(x)/x on [0,1] is within 0.00024 rad (0.014 deg), far
 // inside the 0.25 deg budget, and uses hardware float multiply/add/divide
@@ -746,13 +769,21 @@ uint16_t Renderer::BackdropColourAtRow(int y) const {
     const float gt = (float)(y - horizonY) / (float)(h_ - 1 - horizonY);
     return Lerp565(ground_, ScaleColour(ground_, 0.65f), gt);
   }
-  return Lerp565(skyHorizon_, ground_, 0.45f);
+  return SkyGradientColour(skyTop_, skyHorizon_, (float)y / (float)(h_ - 1));
 }
 
 uint16_t Renderer::BackdropColourAtElevation(float elevation) const {
   const float pitch = asinf(ClampToRange(cam_.forward.z, -1.0f, 1.0f));
   const float focal = FocalLength(h_, cam_);
   return BackdropColourAtRow((int)(h_ * 0.5f - focal * tanf(elevation - pitch)));
+}
+
+uint16_t Renderer::BackdropColourAtDirection(const Vec3& rel) const {
+  const float vz = cam_.view.r2.Dot(rel);
+  if (vz <= 0.05f) return BackdropColourAtRow(rel.z > 0.0f ? 0 : h_ - 1);
+  const float vy = cam_.view.r1.Dot(rel);
+  const float focal = FocalLength(h_, cam_);
+  return BackdropColourAtRow((int)(h_ * 0.5f - focal * (vy / vz)));
 }
 
 //==============================================================================
@@ -985,6 +1016,43 @@ void Renderer::Flush() {
     }
   }
 
+  // Project the clouds once per frame into screen ellipses.
+  CloudScreen cloudScreens[10];
+  int cloudCount = 0;
+  const uint16_t kCloudShade = RGB565(196, 211, 234);
+  const uint16_t kCloudMain = RGB565(232, 240, 252);
+  const uint16_t kCloudLight = RGB565(248, 251, 255);
+  if (useSky && !photoOk) {
+    for (int ci = 0; ci != 10; ++ci) {
+      const float az = -3.14159265f + (ci + 0.5f) * 0.62831853f +
+                       0.22f * sinf((float)ci * 2.3f + 0.4f);
+      // Half the clouds sit low near the horizon (visible in the chase view),
+      // half higher up (visible in the pilot view looking up at the model).
+      const bool high = (ci & 1) != 0;
+      const float el = high ? 0.30f + 0.10f * (0.5f + 0.5f * sinf((float)ci * 1.7f + 0.9f))
+                            : 0.115f + 0.045f * (0.5f + 0.5f * sinf((float)ci * 1.7f + 0.9f));
+      const float crx = (high ? 0.155f : 0.125f) +
+                        0.035f * (0.5f + 0.5f * cosf((float)ci * 1.3f + 0.2f));
+      const float cry = (high ? 0.045f : 0.030f) +
+                        0.014f * (0.5f + 0.5f * sinf((float)ci * 0.9f + 1.2f));
+      if (!high && fabsf(az - 0.174f) < crx + 0.10f && fabsf(el - 0.122f) < 0.09f) continue;
+      const float ce = cosf(el), se = sinf(el);
+      const Vec3 dir(cosf(az) * ce, sinf(az) * ce, se);
+      const float vx = dir.x * cam_.view.r0.x + dir.y * cam_.view.r0.y + dir.z * cam_.view.r0.z;
+      const float vy = dir.x * cam_.view.r1.x + dir.y * cam_.view.r1.y + dir.z * cam_.view.r1.z;
+      const float vz = dir.x * cam_.view.r2.x + dir.y * cam_.view.r2.y + dir.z * cam_.view.r2.z;
+      if (vz <= 0.15f) continue;
+      const float sx = cx + focal * (vx / vz);
+      const float sy = cy - focal * (vy / vz);
+      const float rx = focal * (crx / vz);
+      const float ry = focal * (cry / vz);
+      if (rx < 2.0f || ry < 1.0f) continue;
+      if (sx + rx < 0.0f || sx - rx >= (float)w_ || sy + ry < 0.0f || sy - ry >= (float)h_)
+        continue;
+      if (cloudCount < 10) cloudScreens[cloudCount++] = {sx, sy, rx, ry};
+    }
+  }
+
   for (int band = numBands - 1; band >= 0; --band) {
     const int bandY = band * bandH_;
     uint16_t* colour = colourBuf;
@@ -993,7 +1061,7 @@ void Renderer::Flush() {
     for (int row = 0; row != bandH_; ++row) {
       const int y = bandY + row;
       const float t = (float)y / (float)(h_ - 1);
-      const uint16_t skyC = Lerp565(skyTop_, skyHorizon_, t);
+      const uint16_t skyC = SkyGradientColour(skyTop_, skyHorizon_, t);
       uint16_t* dst = colour + row * w_;
       const uint16_t farC = BackdropColourAtRow(y);
       if (photoOk) {
@@ -1123,6 +1191,44 @@ void Renderer::Flush() {
       } else {
         const int16_t* sr = skyRow;
         for (int x = 0; x != w_; ++x) dst[x] = (y >= sr[x]) ? farC : skyC;
+      }
+      // Clouds live in the sky only: above the skyline row (far backdrop keeps
+      // its haze), and never when the site has a photographic panorama.
+      if (cloudCount > 0 && y <= skyRowMax) {
+        const int16_t* sr = skyRow;
+        for (int ci = 0; ci != cloudCount; ++ci) {
+          const CloudScreen& cs = cloudScreens[ci];
+          for (int lobe = 0; lobe != 3; ++lobe) {
+            float ocx, ocy, orx, ory;
+            if (lobe == 0) {
+              ocx = cs.cx + cs.rx * 0.05f; ocy = cs.cy + cs.ry * 0.22f;
+              orx = cs.rx * 0.95f; ory = cs.ry * 0.75f;
+            } else if (lobe == 1) {
+              ocx = cs.cx - cs.rx * 0.08f; ocy = cs.cy + cs.ry * 0.02f;
+              orx = cs.rx * 0.82f; ory = cs.ry * 0.78f;
+            } else {
+              ocx = cs.cx + cs.rx * 0.16f; ocy = cs.cy - cs.ry * 0.22f;
+              orx = cs.rx * 0.52f; ory = cs.ry * 0.52f;
+            }
+            if (y < ocy - ory || y > ocy + ory) continue;
+            const float dy = (y - ocy) / ory;
+            const float t2 = 1.0f - dy * dy;
+            if (t2 <= 0.0f) continue;
+            const int half = (int)(orx * sqrtf(t2) + 0.5f);
+            int x0 = (int)(ocx + 0.5f) - half;
+            int x1 = (int)(ocx + 0.5f) + half;
+            if (x0 < 0) x0 = 0;
+            if (x1 >= w_) x1 = w_ - 1;
+            if (x0 > x1) continue;
+            const uint16_t col = lobe == 0 ? kCloudShade : (lobe == 1 ? kCloudMain : kCloudLight);
+            if (y < skyRowMin) {
+              for (int x = x0; x <= x1; ++x) dst[x] = col;
+            } else {
+              for (int x = x0; x <= x1; ++x)
+                if (y < sr[x]) dst[x] = col;
+            }
+          }
+        }
       }
     }
     memset(depthBuf, 0, (size_t)w_ * bandH_ * sizeof(uint16_t));

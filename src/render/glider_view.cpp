@@ -75,6 +75,13 @@ void DrawGlider(Renderer& r, const Glider& g, const MeshView& mesh, uint16_t win
   const uint16_t tipLeft = RGB565(255, 60, 60);   // +Y is left in PicaSim
   const uint16_t tipRight = RGB565(60, 255, 60);
   const uint16_t accent = fuselageColour;
+  // v0.42 item 5: cheap attitude shading. The baked up/down flag still keeps
+  // the mesh readable, but the top now dims as the model banks away from the
+  // sun and the underside brightens when it rolls toward the light (one dot
+  // product per draw, no extra triangles or raster cost).
+  const float upDot = body.RowZ().Dot(Vec3(0.505f, -0.303f, 0.808f));
+  const float topShade = ClampToRange(0.72f + 0.35f * upDot, 0.35f, 1.0f);
+  const float bottomShade = ClampToRange(0.56f - 0.18f * upDot, 0.30f, 0.78f);
 
   for (int i = 0; i != mesh.triCount; ++i) {
     const uint16_t* t = mesh.tris[i];
@@ -91,9 +98,10 @@ void DrawGlider(Renderer& r, const Glider& g, const MeshView& mesh, uint16_t win
     const int tipMm = (v0[1] + v1[1] + v2[1]) / 3;
     if (tipMm > 380 || tipMm < -380) base = tipMm > 0 ? tipLeft : tipRight;
 
-    // Top lit, underside dark. The flag is baked from the geometry because the
-    // mesh winding is not consistent enough to shade by normal.
-    const float shade = t[4] ? 1.0f : 0.42f;
+    // Top lit, underside dark, modulated gently by the body's attitude. The
+    // flag is baked from the geometry because the mesh winding is not
+    // consistent enough to shade by normal.
+    const float shade = t[4] ? topShade : bottomShade;
     const uint16_t c = ScaleColour(base, shade);
     const int i0 = r.AddVertex(p[0]);
     const int i1 = r.AddVertex(p[1]);

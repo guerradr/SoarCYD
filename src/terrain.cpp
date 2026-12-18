@@ -25,7 +25,12 @@ const Vec3 kLight = Vec3(0.5f, -0.3f, 0.8f).Normalised();
 const Vec3 kSunDir = Vec3(0.97747f, 0.17235f, 0.12187f);  // azimuth 10, elevation 7
 
 // The mesh: big smooth facets over the hill, nothing near the pixel scale.
-const int kMeshSide = 13;
+// v0.42 item 4: 14x14 vertices over the same world extent (denser grid, step
+// scaled by 12/13) gives smoother silhouettes and gully colour while keeping
+// the horizon/rim extent identical to the 13x13 mesh. 17x17 and 15x15 cost too
+// much raster on Mountains, so the smallest useful densification was chosen.
+const int kMeshSide = 14;
+const float kMeshStepScale = 12.0f / (float)(kMeshSide - 1);
 
 // Trees as fixed landmarks: they give speed and height cues against an
 // otherwise smooth slope.
@@ -351,35 +356,54 @@ void DrawSun(Renderer& r, const Camera& cam) {
   }
 }
 
-// Colours one mesh vertex from the analytic surface and adds it.
-int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st, float x, float y) {
+// Camera-independent base colour of a terrain vertex: height mix, peak/snow,
+// warm patches and darker gullies, then sun shading. Evaluated only when the
+// style changes and cached per mesh vertex, so the per-frame cost is unchanged.
+uint16_t HillShadedColour(const TerrainStyle& st, float x, float y) {
   const float h = RidgeHeight(st, x, y);
   float gx, gy;
   RidgeGradient(st, x, y, &gx, &gy);
   const Vec3 n = Vec3(-gx, -gy, 1.0f).Normalised();
-  const int vi = r.AddVertex(Vec3(x, y, h));
 
   // A flat site has height 0: dividing by it would give NaN and poison every
   // colour downstream.
   const float t = st.height > 0.5f ? ClampToRange(h / st.height, 0.0f, 1.0f) : 0.0f;
   uint16_t base = Mix565(st.valley, st.ridge, t);
+  // v0.42 item 1: broad sunlit/dry patches and cooler gully streaks across
+  // the slope. Both are smooth functions of world x/y so neighbouring vertices
+  // blend through Gouraud interpolation instead of showing hard blobs.
+  const float patch = 0.5f + 0.5f * sinf(x * 0.052f + 0.9f) * cosf(y * 0.037f - 0.4f);
+  const float gully = 0.5f + 0.5f * sinf(x * 0.115f + 0.7f * sinf(y * 0.028f) + 1.1f) *
+                                  cosf(y * 0.061f + 0.3f);
+  const uint16_t light = Mix565(base, st.valley, 0.5f);
+  const uint16_t dark = Mix565(base, st.tree, 0.55f);
+  base = Mix565(base, light, 0.42f * patch);
+  base = Mix565(base, dark, 0.45f * gully);
   if (st.peakStart < 1.0f) {
     const float snow = ClampToRange((t - st.peakStart) / (1.0f - st.peakStart), 0.0f, 1.0f);
     base = Mix565(base, st.peak, snow);
   }
-  base = ScaleColour(base, 0.35f + 0.85f * Maximum(0.0f, n.Dot(kLight)));
-  const float dist = (Vec3(x, y, h) - cam.pos).Length();
+  return ScaleColour(base, 0.35f + 0.85f * Maximum(0.0f, n.Dot(kLight)));
+}
+
+// Colours one mesh vertex from the analytic surface and adds it.
+int AddHillVertex(Renderer& r, const Camera& cam, const TerrainStyle& st, float x, float y,
+                  uint16_t shadedBase, float halfExtent, float invX2, float invY2) {
+  // Fast exp2 matches the physics height helper closely enough for the visual
+  // mesh (sub-centimetre) and removes an expf per vertex from the frame build.
+  const float h = st.height * fastmath::Exp2(
+                                      -(x * x * invX2 + y * y * invY2) * 1.4426950408889634f);
+  const Vec3 rel(x - cam.pos.x, y - cam.pos.y, h - cam.pos.z);
+  const int vi = r.AddVertex(Vec3(x, y, h));
+  const float dist = rel.Length();
   float fog = ClampToRange((dist - 40.0f) / 160.0f, 0.0f, 0.6f);
   // Fade the outermost ring into the haze so the mesh boundary is invisible.
-  const float edgeT = Maximum(fabsf(x), fabsf(y)) / (0.5f * (kMeshSide - 1) * st.meshStep);
+  const float edgeT = Maximum(fabsf(x), fabsf(y)) / halfExtent;
   fog = Maximum(fog, ClampToRange((edgeT - 0.85f) / 0.15f, 0.0f, 1.0f));
-  // Fade to the backdrop colour at this vertex's own elevation, not to a fixed
+  // Fade to the backdrop colour in this vertex's own direction, not to a fixed
   // haze: the sky/ground gradient varies with height, so a fixed colour left a
   // visible seam along the mesh rim on the steep sites.
-  const Vec3 rel = Vec3(x, y, h) - cam.pos;
-  const float len = rel.Length();
-  const float el = len > 0.1f ? asinf(ClampToRange(rel.z / len, -1.0f, 1.0f)) : 0.0f;
-  r.SetVertexColour(vi, Mix565(base, r.BackdropColourAtElevation(el), fog));
+  r.SetVertexColour(vi, Mix565(shadedBase, r.BackdropColourAtDirection(rel), fog));
   return vi;
 }
 }  // namespace
@@ -576,7 +600,11 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   // longer needed here; it stays in the signature for the many call sites.
   (void)fogColour;
   static int16_t idx[kMeshSide * kMeshSide];
-  const float x0 = -0.5f * (kMeshSide - 1) * st.meshStep;
+  static uint16_t sVertexBase[kMeshSide * kMeshSide];
+  static int sVertexBaseStyle = -1;
+  const float meshStep = st.meshStep * kMeshStepScale;
+  const float halfExtent = 0.5f * (float)(kMeshSide - 1) * meshStep;
+  const float x0 = -halfExtent;
   const float y0 = x0;
   // A photofield site is dead flat analytically: the mesh would be one colour
   // and its only shading would be the distance fog, which across 40 m cells
@@ -587,10 +615,22 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   // added as a depth-only occluder so photographed ridges hide the glider.
   if (st.photoHeightfield) AddPhotoOccluder(r, cam);
   const int side = (st.flatGround || st.photoHeightfield) ? 0 : kMeshSide;
+  if (side != 0 && sVertexBaseStyle != style_) {
+    for (int j = 0; j != side; ++j) {
+      for (int i = 0; i != side; ++i) {
+        const float vx = x0 + i * meshStep, vy = y0 + j * meshStep;
+        sVertexBase[j * kMeshSide + i] = HillShadedColour(st, vx, vy);
+      }
+    }
+    sVertexBaseStyle = style_;
+  }
+  const float invX2 = 1.0f / (st.scaleX * st.scaleX);
+  const float invY2 = 1.0f / (st.scaleY * st.scaleY);
   for (int j = 0; j != side; ++j) {
     for (int i = 0; i != side; ++i) {
       idx[j * kMeshSide + i] = (int16_t)AddHillVertex(
-          r, cam, st, x0 + i * st.meshStep, y0 + j * st.meshStep);
+          r, cam, st, x0 + i * meshStep, y0 + j * meshStep, sVertexBase[j * kMeshSide + i],
+          halfExtent, invX2, invY2);
     }
   }
 
