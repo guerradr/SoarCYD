@@ -80,6 +80,9 @@ static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
 static const char* const kRadioAxisNames[4] = {"AIL", "ELE", "RUD", "THR"};
 static Photofield photofield;
 static Renderer::PhotoFieldData photoData;
+// Palette copied into RAM (at most 512 bytes): the baked photographs keep
+// their palette in flash, and the per-pixel read is hot in Flush().
+static uint16_t photoPalette[256];
 // One panorama buffer serves every photo site: 512 x 256 bytes is the largest,
 // and only the selected site's table lives in it (allocated once, on heap).
 static uint8_t* photoBuf = nullptr;
@@ -119,13 +122,19 @@ static void configure_photo(const TerrainStyle& st) {
     // A baked photograph is sampled straight from flash: it is half a megabyte
     // at full panel resolution, far beyond the largest block the heap can give
     // (measured 110 KB), and a flash read costs only about half a millisecond a
-    // frame more than a RAM copy.
+    // frame more than a RAM copy. Free any RAM panorama from the previous site
+    // so Mountains -> MtnPhoto -> Mountains leaves the heap flat.
+    free(photoBuf);
+    photoBuf = nullptr;
+    photoBufBytes = 0;
     photoData.cell = &pica_ds_photo::kCells[0][0];
     photoData.palette = pica_ds_photo::kPalette;
     photoData.az = pica_ds_photo::kPanW;
     photoData.el = pica_ds_photo::kPanH;
     photoData.elTop = pica_ds_photo::kElTop;
     photoData.elBottom = pica_ds_photo::kElBottom;
+    memcpy(photoPalette, photoData.palette, sizeof(photoPalette));
+    photoData.palette = photoPalette;
     return;
   }
   size_t need = 0;
@@ -166,6 +175,11 @@ static void configure_photo(const TerrainStyle& st) {
     photoData.el = pica_mountains::kPanH;
     photoData.elTop = pica_mountains::kElTop;
     photoData.elBottom = pica_mountains::kElBottom;
+  }
+  if (photoData.palette) {
+    const size_t n = st.photo == 1 ? (size_t)Photofield::kPalette : (size_t)256;
+    memcpy(photoPalette, photoData.palette, n * sizeof(uint16_t));
+    photoData.palette = photoPalette;
   }
 }
 
@@ -753,7 +767,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== PicaSim CYD 0.9 ===");
+  Serial.println("=== PicaSim CYD 0.37 ===");
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());

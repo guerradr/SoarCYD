@@ -333,18 +333,40 @@ int main() {
     char detail[200] = "no heightfield scenery";
     if (photo >= 0) {
       t.SetStyle(photo);
-      const Vec3 cam = t.PhotoCamera();
       const int W = pica_ds_photo::kPanW, H = pica_ds_photo::kPanH;
       static float photoEl[pica_ds_photo::kPanW];
       static float demEl[pica_ds_photo::kPanW];
-      static uint8_t photoCol[pica_ds_photo::kPanW];
-      static uint8_t demCol[pica_ds_photo::kPanW];
+      static float peakR[pica_ds_photo::kPanW];
+      static float exitR[pica_ds_photo::kPanW];
+      static uint8_t cov[pica_ds_photo::kPanW];
       static float medBuf[pica_ds_photo::kPanW];
 
-      // Photo skyline: the first row where the pixel reads as terrain for ten
-      // rows in a row. Terrain is olive or brown (blue well under green) or
-      // dark; sky is blue-dominant or bright cloud, so glare and cloud can't
-      // pull the boundary down.
+      // Raw PicaSim heightfield (513x513 @ 5 m), the same data the Python
+      // alignment tool uses. The 20 m baked collision table is too coarse to
+      // resolve the skyline peak for a sub-degree rotation check.
+      const int NX = 513;
+      const float DX = 5.0f, MINZ = -25.0f, MAXZ = 141.75f;
+      const float CAMX = 650.369f, CAMY = 2006.53f, CAMZ = 126.249f;
+      const float SIZE = (float)((NX - 1)) * DX;
+      static float hraw[NX * NX];
+      bool rawOk = false;
+      {
+        FILE* f = fopen("vendor/picasim/data/SystemData/Panoramas/Mountains/heightmap.raw", "rb");
+        if (!f) f = fopen("../vendor/picasim/data/SystemData/Panoramas/Mountains/heightmap.raw", "rb");
+        static uint16_t raw[NX * NX];
+        if (f) {
+          rawOk = fread(raw, sizeof(uint16_t), (size_t)NX * NX, f) == (size_t)NX * NX;
+          fclose(f);
+        }
+        if (rawOk) {
+          for (int i = 0; i != NX * NX; ++i)
+            hraw[i] = MINZ + (float)raw[i] / 65535.0f * (MAXZ - MINZ);
+        }
+      }
+
+      // Photo skyline: first row of ten consecutive terrain rows. Terrain is
+      // olive/brown (blue clearly below green) or dark non-blue; a dark bluish
+      // cloud is not terrain. This drops the old 70%-window bias (~3 rows high).
       for (int a = 0; a != W; ++a) {
         int row = H, run = 0;
         for (int e = 0; e != H; ++e) {
@@ -352,73 +374,136 @@ int main() {
           const int r = ((c >> 11) & 31) * 255 / 31;
           const int g = ((c >> 5) & 63) * 255 / 63;
           const int b = (c & 31) * 255 / 31;
-          const bool terrain = (b < g - 6 && b < 200) || (r + g + b) < 225;
+          const float lum = (r + g + b) / 3.0f;
+          const bool terrain = (b < g - 4 && b < 195) || (lum < 75.0f && b <= g + 6);
           run = terrain ? run + 1 : 0;
           if (run == 10) {
             row = e - 9;
             break;
           }
         }
-        photoCol[a] = row < H;
         photoEl[a] = 1.5707963f - 3.14159265f * ((float)row + 0.5f) / (float)H;
       }
 
-      // Heightfield skyline from the camera: the highest terrain elevation
-      // along each ray. Rays that run off the table see no terrain.
-      for (int a = 0; a != W; ++a) {
-        const float th = -3.14159265f + ((float)a + 0.5f) * 6.2831853f / (float)W;
-        const float c = cosf(th), sn = sinf(th);
-        float e = -1.6f;
-        bool any = false;
-        for (float r = 8.0f; r < 1400.0f; r *= 1.12f) {
-          const float x = cam.x + c * r, y = cam.y + sn * r;
-          const float f = (x - pica_ds_height::kOrigin) / pica_ds_height::kDx;
-          const float g = (y - pica_ds_height::kOrigin) / pica_ds_height::kDx;
-          if (!(f >= 0.0f && g >= 0.0f && f <= (float)(pica_ds_height::kSize - 1) &&
-                g <= (float)(pica_ds_height::kSize - 1)))
-            continue;
-          any = true;
-          const float el = atan2f(t.Height(x, y) - cam.z, r);
-          if (el > e) e = el;
+      // Heightfield skyline + meaningful coverage: a column is usable only when
+      // the skyline peak lies at least 100 m inside the table and the ray stays
+      // inside for more than 650 m. Elsewhere the photograph shows distant
+      // mountains the 2.56 km heightfield cannot hold.
+      if (rawOk) {
+        float steps[400];
+        int nSteps = 0;
+        for (float r = 2.0f; r < 600.0f && nSteps < 300; r += 2.0f) steps[nSteps++] = r;
+        const int nFar = 80;
+        const float ratio = powf(3000.0f / 600.0f, 1.0f / (float)(nFar - 1));
+        float rr = 600.0f;
+        for (int i = 0; i != nFar && nSteps < 400; ++i) {
+          steps[nSteps++] = rr;
+          rr *= ratio;
         }
-        demCol[a] = any;
-        demEl[a] = e;
+        for (int a = 0; a != W; ++a) {
+          const float th = -3.14159265f + ((float)a + 0.5f) * 6.2831853f / (float)W;
+          const float ca = cosf(th), sa = sinf(th);
+          float best = -1.6f, peak = 0.0f, exitDist = 0.0f;
+          bool any = false;
+          for (int k = 0; k != nSteps; ++k) {
+            const float r = steps[k];
+            const float x = CAMX + ca * r, y = CAMY + sa * r;
+            if (!(x > 0.0f && x < SIZE && y > 0.0f && y < SIZE)) break;
+            any = true;
+            exitDist = r;
+            float gx = x / DX, gy = y / DX;
+            if (gx > (float)(NX - 1) - 0.001f) gx = (float)(NX - 1) - 0.001f;
+            if (gy > (float)(NX - 1) - 0.001f) gy = (float)(NX - 1) - 0.001f;
+            const int x0 = (int)gx, y0 = (int)gy;
+            const float fx = gx - (float)x0, fy = gy - (float)y0;
+            const float h0 = hraw[y0 * NX + x0], h1 = hraw[y0 * NX + x0 + 1];
+            const float h2 = hraw[(y0 + 1) * NX + x0], h3 = hraw[(y0 + 1) * NX + x0 + 1];
+            const float hh = h0 * (1 - fx) * (1 - fy) + h1 * fx * (1 - fy) +
+                             h2 * (1 - fx) * fy + h3 * fx * fy;
+            const float el = atan2f(hh - CAMZ, r);
+            if (el > best) {
+              best = el;
+              peak = r;
+            }
+          }
+          demEl[a] = best;
+          peakR[a] = peak;
+          exitR[a] = exitDist;
+          cov[a] = any && (peak + 100.0f < exitDist) && (exitDist > 650.0f);
+        }
+      } else {
+        snprintf(detail, sizeof detail, "cannot open vendor mountains heightmap.raw");
       }
 
-      // Slide the photo against the heightfield. Photo column a holds the
-      // landmark at world azimuth (table azimuth - candidate), so it must match
-      // demEl[a - candidate]. Score is the median absolute elevation error, so
-      // one bad column cannot decide it.
-      int bestDeg = 0, bestN = 0;
-      float bestErr = 9.9f, declaredErr = 9.9f;
-      const int step = 5;
-      for (int deg = -180; deg < 180; deg += step) {
-        const int sh = (int)lroundf((float)deg / (360.0f / (float)W));
-        int n = 0;
-        for (int a = 0; a != W; ++a) {
-          int b = a - sh;
-          while (b < 0) b += W;
-          while (b >= W) b -= W;
-          if (!photoCol[a] || !demCol[b]) continue;
-          medBuf[n++] = fabsf(photoEl[a] - demEl[b]);
-        }
-        if (n < W / 2) continue;
-        std::sort(medBuf, medBuf + n);
-        const float med = medBuf[n / 2];
-        if (med < bestErr) {
-          bestErr = med;
-          bestDeg = deg;
-          bestN = n;
-        }
-        if (deg == (int)lroundf(Terrain::StyleAt(photo).photoAzOffset * 57.2958f))
-          declaredErr = med;
-      }
       const float declared = Terrain::StyleAt(photo).photoAzOffset * 57.2958f;
-      ok = bestN > 0 && fabsf((float)bestDeg - declared) <= 15.0f &&
-           declaredErr < 9.9f && declaredErr <= bestErr * 1.3f;
-      snprintf(detail, sizeof detail,
-               "best rotation %+d deg (%.2f), declared %.1f (%.2f) deg", bestDeg,
-               bestErr * 57.2958f, declared, declaredErr * 57.2958f);
+      float bestNormalErr = 9.9f, bestMirrorErr = 9.9f;
+      int bestNormalDeg = 0, bestMirrorDeg = 0, usable = 0;
+      float declaredErr = 9.9f, declaredMirrorErr = 9.9f;
+      for (int a = 0; a != W; ++a)
+        if (cov[a]) ++usable;
+      if (rawOk && usable > W / 2) {
+        // Photo column for world azimuth i is (i + shift) mod W; mirroring
+        // reverses the strip first. Score: median absolute skyline error.
+        for (int deg = -180; deg < 180; ++deg) {
+          const int sh = (int)lroundf((float)deg / (360.0f / (float)W));
+          int n = 0;
+          for (int i = 0; i != W; ++i) {
+            if (!cov[i]) continue;
+            int idx = (i + sh) % W;
+            if (idx < 0) idx += W;
+            medBuf[n++] = fabsf(demEl[i] - photoEl[idx]);
+          }
+          std::sort(medBuf, medBuf + n);
+          const float medNormal = medBuf[n / 2];
+          if (medNormal < bestNormalErr) {
+            bestNormalErr = medNormal;
+            bestNormalDeg = deg;
+          }
+          n = 0;
+          for (int i = 0; i != W; ++i) {
+            if (!cov[i]) continue;
+            int idx = (i + sh) % W;
+            if (idx < 0) idx += W;
+            medBuf[n++] = fabsf(demEl[i] - photoEl[W - 1 - idx]);
+          }
+          std::sort(medBuf, medBuf + n);
+          const float medMirror = medBuf[n / 2];
+          if (medMirror < bestMirrorErr) {
+            bestMirrorErr = medMirror;
+            bestMirrorDeg = deg;
+          }
+        }
+        int n = 0;
+        const int dsh = (int)lroundf(declared / (360.0f / (float)W));
+        for (int i = 0; i != W; ++i) {
+          if (!cov[i]) continue;
+          int idx = (i + dsh) % W;
+          if (idx < 0) idx += W;
+          medBuf[n++] = fabsf(demEl[i] - photoEl[idx]);
+        }
+        std::sort(medBuf, medBuf + n);
+        declaredErr = medBuf[n / 2];
+        n = 0;
+        for (int i = 0; i != W; ++i) {
+          if (!cov[i]) continue;
+          int idx = (i + dsh) % W;
+          if (idx < 0) idx += W;
+          medBuf[n++] = fabsf(demEl[i] - photoEl[W - 1 - idx]);
+        }
+        std::sort(medBuf, medBuf + n);
+        declaredMirrorErr = medBuf[n / 2];
+        const float r2d = 57.29578f;
+        ok = fabsf((float)bestNormalDeg - declared) <= 1.0f &&
+             declaredErr <= bestNormalErr * 1.10f &&
+             bestMirrorErr >= declaredErr * 1.30f &&
+             declaredMirrorErr >= declaredErr * 3.0f;
+        snprintf(detail, sizeof detail,
+                 "usable %d/%d; normal best %+d (%.3f), declared %.1f (%.3f), "
+                 "mirror best %+d (%.3f), mirror@declared %.3f deg",
+                 usable, W, bestNormalDeg, bestNormalErr * r2d, declared,
+                 declaredErr * r2d, bestMirrorDeg, bestMirrorErr * r2d,
+                 declaredMirrorErr * r2d);
+      }
     }
     Check("C14 photo and heightfield share an azimuth frame", ok, detail);
   }

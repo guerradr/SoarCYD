@@ -63,6 +63,9 @@ class Renderer {
   void AddTriangle(int i0, int i1, int i2, uint16_t colour);
   // Gouraud triangle: uses the colours set with SetVertexColour.
   void AddTriangleSmooth(int i0, int i1, int i2);
+  // Depth-only triangle: updates the depth buffer with no colour write. Drawn
+  // before the colour triangles of a band so a closer surface hides them.
+  void AddDepthTriangle(int i0, int i1, int i2);
   void SetVertexColour(int index, uint16_t colour);
 
   void Flush();  // rasterise all bands and push them
@@ -148,10 +151,12 @@ class Renderer {
  private:
   struct STri {
     uint16_t v[3];
+    uint8_t depthOnly;
   };
   struct CTri {
     RenderSVert s[3];
     uint16_t c[3];
+    uint8_t depthOnly;
   };
   struct Overlay {
     enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_LINE, OV_RING, OV_DOT, OV_IMAGE } kind;
@@ -173,11 +178,12 @@ class Renderer {
   int w_ = SCR_W, h_ = SCR_H, bandH_ = BAND_HEIGHT;
   uint16_t* out_ = nullptr;  // offscreen destination, or null for the display
 
+  void AddTriangleImpl(int i0, int i1, int i2, bool depthOnly);
   void AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
-                  const uint16_t colours[3]);
+                  const uint16_t colours[3], bool depthOnly);
   void RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, const RenderSVert& c,
                          const uint16_t colours[3], uint16_t* colourBuf, uint16_t* depthBuf,
-                         int bandY, int bandH);
+                         int bandY, int bandH, bool depthOnly);
 
   Camera cam_;
   BandDisplay* display_ = nullptr;
@@ -194,6 +200,7 @@ class Renderer {
   int dropped_ = 0;
   uint32_t rasterUs_ = 0, pushUs_ = 0;
   uint32_t passed_ = 0, rejected_ = 0;
+  int depthClipX0_ = 0, depthClipY0_ = 0, depthClipX1_ = SCR_W - 1, depthClipY1_ = SCR_H - 1;
   bool wireframe_ = false;
   const int16_t* skyline_ = nullptr;
   int skylineN_ = 0;

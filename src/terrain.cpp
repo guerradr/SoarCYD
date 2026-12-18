@@ -141,6 +141,100 @@ inline float HeightfieldHeight(float x, float y) {
   return z > 0.0f ? z : 0.0f;  // plainHeight
 }
 
+// Height of a heightfield node, clamped to the scene's plainHeight (0).
+inline float HeightfieldNode(int i, int j) {
+  using namespace pica_ds_height;
+  const float z = kZOffset + (float)kCells[j * kSize + i] / 10.0f;
+  return z > 0.0f ? z : 0.0f;
+}
+
+// Depth-only occluder for a heightfield photofield. The photograph has no
+// ground geometry, so without this the glider (and its shadow) composites over
+// photographed hills even when the heightfield is in front of it. Cells inside
+// a 500 m circle around the eye and the view frustum are added as depth-only
+// triangles; the renderer rasterises them before the colour triangles and
+// never writes their colour, so the photo pixels are untouched.
+//
+// 500 m is the largest radius that stays inside the renderer's 1300-vertex /
+// 1400-triangle batch on every heading (measured worst case ~462 cells, 924
+// triangles). Beyond it the model is a couple of pixels across; the v0.39
+// frame-budget pass can add a coarser ring if the silhouette needs it.
+void AddPhotoOccluder(Renderer& r, const Camera& cam) {
+  using namespace pica_ds_height;
+  const float kRadius = 500.0f;
+  const int lastCell = kSize - 2;
+  const float camx = cam.pos.x, camy = cam.pos.y, camz = cam.pos.z;
+  int i0 = (int)floorf((camx - kRadius - kOrigin) / kDx) - 1;
+  int i1 = (int)ceilf((camx + kRadius - kOrigin) / kDx) + 1;
+  int j0 = (int)floorf((camy - kRadius - kOrigin) / kDx) - 1;
+  int j1 = (int)ceilf((camy + kRadius - kOrigin) / kDx) + 1;
+  i0 = ClampToRange(i0, 0, lastCell);
+  i1 = ClampToRange(i1, 0, lastCell);
+  j0 = ClampToRange(j0, 0, lastCell);
+  j1 = ClampToRange(j1, 0, lastCell);
+  const int iNode1 = i1 + 1;
+  const float tanY = tanf(cam.fovY * 0.5f);
+  const float tanX = tanY * ((float)SCR_W / (float)SCR_H);
+  const float r0x = cam.view.r0.x, r0y = cam.view.r0.y, r0z = cam.view.r0.z;
+  const float r1x = cam.view.r1.x, r1y = cam.view.r1.y, r1z = cam.view.r1.z;
+  const float r2x = cam.view.r2.x, r2y = cam.view.r2.y, r2z = cam.view.r2.z;
+  const float reach = kRadius + 15.0f;
+  const float reach2 = reach * reach;
+  const float half = 0.5f * kDx;
+
+  // Two rolling node-index rows: cells are visited in grid order, so a node is
+  // shared by its right/down neighbours without a full 129x129 index map.
+  static int16_t sRow[2][kSize];
+  for (int i = i0; i <= iNode1; ++i) {
+    sRow[0][i] = -1;
+    sRow[1][i] = -1;
+  }
+  int cur = 0;
+  for (int j = j0; j <= j1; ++j) {
+    int16_t* meta = sRow[cur];
+    int16_t* next = sRow[1 - cur];
+    for (int i = i0; i <= iNode1; ++i) next[i] = -1;
+    const float y0 = kOrigin + (float)j * kDx, y1 = y0 + kDx;
+    for (int i = i0; i <= i1; ++i) {
+      const float x0 = kOrigin + (float)i * kDx, x1 = x0 + kDx;
+      const float ccx = 0.5f * (x0 + x1), ccy = 0.5f * (y0 + y1);
+      const float dx = ccx - camx, dy = ccy - camy;
+      if (dx * dx + dy * dy > reach2) continue;
+      const float h00 = HeightfieldNode(i, j), h10 = HeightfieldNode(i + 1, j);
+      const float h01 = HeightfieldNode(i, j + 1), h11 = HeightfieldNode(i + 1, j + 1);
+      const float zmin = Minimum(h00, Minimum(h10, Minimum(h01, h11)));
+      const float zmax = Maximum(h00, Maximum(h10, Maximum(h01, h11)));
+      const float vcx = ccx - camx, vcy = ccy - camy, vcz = 0.5f * (zmin + zmax) - camz;
+      const float vx = r0x * vcx + r0y * vcy + r0z * vcz;
+      const float vy = r1x * vcx + r1y * vcy + r1z * vcz;
+      const float vz = r2x * vcx + r2y * vcy + r2z * vcz;
+      const float ez = 0.5f * (zmax - zmin);
+      const float exv = fabsf(r0x) * half + fabsf(r0y) * half + fabsf(r0z) * ez;
+      const float eyv = fabsf(r1x) * half + fabsf(r1y) * half + fabsf(r1z) * ez;
+      const float ezv = fabsf(r2x) * half + fabsf(r2y) * half + fabsf(r2z) * ez;
+      const float xminV = vx - exv, xmaxV = vx + exv;
+      const float yminV = vy - eyv, ymaxV = vy + eyv;
+      const float zminV = vz - ezv, zmaxV = vz + ezv;
+      if (zmaxV < cam.nearZ) continue;                        // entirely behind eye
+      if (xminV - tanX * zmaxV > 0.0f) continue;               // beyond right edge
+      if (-xmaxV - tanX * zmaxV > 0.0f) continue;              // beyond left edge
+      if (yminV - tanY * zmaxV > 0.0f) continue;               // beyond top
+      if (-ymaxV - tanY * zmaxV > 0.0f) continue;              // beyond bottom
+      int16_t& a = meta[i];
+      if (a < 0) a = (int16_t)r.AddVertex(Vec3(x0, y0, h00));
+      int16_t& b = meta[i + 1];
+      if (b < 0) b = (int16_t)r.AddVertex(Vec3(x1, y0, h10));
+      int16_t& c = next[i + 1];
+      if (c < 0) c = (int16_t)r.AddVertex(Vec3(x1, y1, h11));
+      int16_t& d = next[i];
+      if (d < 0) d = (int16_t)r.AddVertex(Vec3(x0, y1, h01));
+      r.AddDepthTriangle(a, b, c);
+      r.AddDepthTriangle(a, c, d);
+    }
+    cur = 1 - cur;
+  }
+}
+
 inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
   if (t < 0.0f) t = 0.0f;
   if (t > 1.0f) t = 1.0f;
@@ -410,8 +504,9 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   // shows as triangle facets. The backdrop's ground gradient paints the same
   // surface smoothly and for free, so the mesh is skipped there and only the
   // trees (the height and speed reference) are drawn. A heightfield photofield
-  // is not flat, but its surface comes from the photograph; the depth-only
-  // occluder for it is a separate pass (see the photofield plan), not this mesh.
+  // is not flat, but its surface comes from the photograph; its heightfield is
+  // added as a depth-only occluder so photographed ridges hide the glider.
+  if (st.photoHeightfield) AddPhotoOccluder(r, cam);
   const int side = (st.flatGround || st.photoHeightfield) ? 0 : kMeshSide;
   for (int j = 0; j != side; ++j) {
     for (int i = 0; i != side; ++i) {

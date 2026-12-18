@@ -810,3 +810,395 @@ the owner's StickTime CYD port):
   `pc/radio_test.cpp` R8-R10 (hit zones, cycle, start/stop, outside tap, text
   length). Verified on the device: Radio Setup page renders the BIND row,
   `B` enters the waiting state, `C` restores the UART and flight frames.
+
+## v0.37-v0.43 - correctness, frame budget, HUD and scenery programme
+
+Written 2026-12-18 after the v0.36 inspection and the owner's follow-up
+requirements. This is the working plan for the next sessions: finish one
+version at a time, run `tools\check_fast.ps1` green, verify the device checks,
+commit and tag before moving on. Do not start a visual feature before the
+correctness gate it depends on is green.
+
+### Inspection findings that drive the plan
+
+1. **The photo field pans the wrong way.** The 3D projection puts increasing
+   world azimuth to the left of screen (`Camera::Update`: right = forward x up;
+   `ProjectPoint`: +x is screen right). The panorama lookup in
+   `Renderer::Flush` adds the column angle to the heading (`th = azBase +
+   atan(...)`), so panning right slides the photo right instead of left. The
+   old analytic skyline lookup has the same sign error. PicaSim's
+   `Skybox.cpp` and both bakes use the same convention as our 3D engine, so
+   the fix is world azimuth of a pixel = heading - atan((x - centre)/focal),
+   and the table lookup uses that minus `photoAzOffset`.
+2. **The photo is mapped as a flat cylinder.** `el = pitch + atan((cy-y)/focal)`
+   is exact only on the centre column. At the pilot lens edges it is ~3 deg
+   out at 20 deg elevation (about 15 px), so the image warps as the camera
+   pans/pitches. The lookup must use the actual camera ray direction per
+   pixel (or an approximation whose error is proven below 0.25 deg).
+3. **Nothing occludes the glider behind the photo's hills.** MtnPhoto draws
+   no ground geometry (`side = 0`) and has no depth pre-pass. The glider
+   collides with the heightfield but is drawn over the photo even when the
+   terrain is between the fixed photo camera and the glider. A depth-only
+   heightfield pass (or an equivalent exact camera-fixed depth lookup) is
+   needed.
+4. **The alignment tool cannot tell the correct orientation from a mirror.**
+   `tools/photo_align.py` searches rotation only, and its median error is
+   3.91 deg for the current orientation vs 4.04 deg for a mirror. It must
+   score both orientations using only well-covered rays and report a clear
+   winner; the declared -90 deg must stay selected.
+5. **RC channel order is wrong for AETR transmitters and RESET undoes it.**
+   `src/host/dsm.cpp` pre-sorts satellite channels as TAER. With a TX that
+   sends AETR and throttle low, CH2 (elevator) is pinned. The Radio Setup
+   page also shows post-sorted axis numbers, and the menu RESET restores the
+   radio defaults. Presets must map raw transmitter channels to axes,
+   RESET must leave radio setup alone, and saved old settings must migrate
+   without changing TAER behaviour.
+6. **Frame budget is dominated by the software pipeline and physics.**
+   v0.36 device baseline (`[sim]` log while flying, dev build):
+
+   | Site | fps | build | raster | push | attitude window | outside render |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | Meadow | 15 | 13.2 ms | 14.1 ms | 20.3 ms | 6.8 ms | ~18 ms |
+   | Coast | 15 | 13.3 ms | 16.7 ms | 20.5 ms | 6.8 ms | ~16 ms |
+   | Field | 17 | 10.0 ms | 11.7 ms | 20.3 ms | 6.8 ms | ~16 ms |
+   | MtnPhoto | 15 | 8.8 ms | 16.2 ms | 20.6 ms | 6.3 ms | ~21 ms |
+
+   The outside-render gap is the physics/input/serial work (~3-4 ms per
+   physics step at 200 Hz substeps). At 15 fps the frame cap is 50 ms, so
+   flight runs at ~75% real time. Rasterisation and push each cost about
+   15-21 ms; the attitude window is rendered every frame even at 80x48.
+7. **Small leaks and stale diagnostics.** Switching from the RAM panorama
+   (`Mountains`) to the flash photo (`MtnPhoto`) does not free the 60 KB
+   panorama buffer. The boot banner still says version 0.9.
+
+### Cross-cutting rules for this programme
+
+- Every version gets PC gates first, then a device check with numeric logs
+  and a frame dump for any visible change. No "working" claim without a
+  command output.
+- Keep `tools\check_fast.ps1` as the fast gate; add a full self-check script
+  only if device-independent tests grow beyond the fast set.
+- Never reduce render resolution, never replace the proven TFT_eSPI band
+  push path (v0.18/v0.19.1), and keep the 80 MHz SPI setting.
+- Analytic sites must keep their current flight feel; amplitude/lift checks
+  in `pc/wind_test.cpp`, `pc/soar_test.cpp`, `pc/quality_test.cpp` are the
+  regression oracle.
+- No blocking waits in the game loop; no foreground processes; preserve
+  unrelated untracked `pc/` probe artifacts.
+
+### v0.37 - photo projection, alignment and occlusion
+
+**Scope**
+- Fix the panorama azimuth sign: pixel ray uses heading minus the exact
+  `atan((x+0.5 - centre)/focal)` angle; apply `photoAzOffset` after that;
+  use the same convention for the analytic skyline lookup.
+- Replace the flat-cylinder elevation formula with true spherical sampling.
+  Preferred implementation for the CYD: precompute per-frame/per-column ray
+  parameters from the camera basis and use a small baked or polynomial
+  approximation, with measured worst-case direction error <= 0.25 deg over
+  the full pitch range; if that cannot hit the budget, sample each pixel
+  from the camera ray using the existing `cam_.view` rows. Verify the
+  mapping against the 3D `ProjectPoint` projection, not just by eye.
+- Add a depth-only terrain pass for `photoHeightfield` sites: build only the
+  heightfield triangles needed by the current view (or a precomputed
+  frustum-visible mesh), draw them into the depth buffer with no colour
+  write, before the glider/shadow. It must never paint over the photo and
+  must not affect non-photo sites. Respect `MAX_VERTS`/`MAX_TRIS` by culling
+  to the visible heightfield subset.
+- Rewrite `tools/photo_align.py` to evaluate rotation and both mirror
+  orientations, using only columns whose heightfield rays stay in the table
+  for a meaningful distance; print top candidates for each orientation and
+  fail/report if the declared rotation is not the best clear winner.
+- Free the RAM panorama buffer when switching to a flash photo or another
+  non-RAM photo; keep heap flat across repeated Mountains -> MtnPhoto
+  switches.
+- Update boot version banner to the current build version.
+
+**Implementation notes**
+- `src/render/renderer.cpp`: `photoAz[x]` becomes a function of screen x
+  with negative angle; `photo_el` becomes per-pixel or a table computed from
+  the true ray; `skyRow` uses the same negative angle. Check that the
+  `vel`/`az` index is wrapped into [-pi, pi) before binning.
+- `src/terrain.cpp`: for `photoHeightfield`, add a depth-only heightfield
+  mesh (a coarse grid is acceptable only if its silhouette error is
+  measured; otherwise cull a finer grid to the view frustum). Reuse
+  `HeightfieldHeight`; never write colour.
+- `src/render/renderer.h/.cpp`: add `AddDepthTriangle` and a depth-only flag
+  on stored/clipped triangles; rasteriser updates only the depth buffer.
+- `tools/bake_*` and `src/data/ds_panorama.h` stay in their current table
+  convention (column azimuth increases with world azimuth; offset -90 deg).
+
+**Tests / acceptance**
+- New PC test `pc/photo_test.cpp` (add to `check_fast.ps1`):
+  1. synthetic panorama of bright dots at known world directions; render
+     the pilot camera at several yaws (-90, -45, 0, 45, 90, 135) and pitches
+     (-20, 0, +20 deg); each dot centroid must be within 1.5 px of
+     `ProjectPoint` for the same direction (true spherical mapping).
+  2. pan right by +10 deg and assert every photo dot moves left by the
+     corresponding pixel offset (no mirror).
+  3. flat-cylinder regression: at a 20 deg elevation dot near the screen
+     edge, prove the old formula would fail the same tolerance.
+  4. occlusion: place a highly visible marker behind the heightfield hill
+     and one in front; behind marker absent, front marker present; photo
+     pixels outside marker unchanged (depth-only writes no colour).
+  5. alignment: run `tools/photo_align.py` and assert declared -90 deg is
+     the clear best unmirrored rotation (margin over mirror and next-best
+     rotation to be printed and enforced).
+  6. heap/flat switch test on PC where possible; device log confirms heap
+     returns after Mountains -> MtnPhoto -> Mountains.
+- Device: dump frames at 0, 1, 2, 5 s after launch on MtnPhoto and compare
+  against a PC reference render; check the photo moves opposite to a yaw
+  change; check a turn toward the hill hides the glider at the silhouette.
+- Re-run all existing content/wind/quality gates; no regression.
+
+### v0.38 - radio presets, channel order and RESET isolation
+
+**Scope**
+- Add a channel-order preset selection in Radio Setup (and a serial test
+  hook): `AETR` (default for the owner's TX? keep TAER default to preserve
+  existing behaviour; owner can select AETR once), `TAER`, `RETA`, and
+  `CUSTOM`. Presets map raw transmitter channels 1-4 to axes AIL/ELE/RUD/THR.
+- Channel numbers on the page mean physical transmitter channels 1-4.
+  Remove the satellite pre-sort assumption from `src/host/dsm.cpp`; parse
+  raw channels and apply the selected preset in `src/radio.h/.cpp`.
+- `CUSTOM` is selected automatically when an individual channel mapping is
+  edited; individual editing remains available for compatibility.
+- RESET in the main menu restores flight settings only (plane, view,
+  attitude window, HUD, scenery, wind, turbulence, expo). It must never
+  touch channel order, invert, trim or bind protocol. Radio setup has its
+  own per-axis defaults/trim reset (TRIM with sticks centred resets trim).
+- Migration: existing NVS radio settings load with the old effective
+  behaviour (compute one-time mapping from legacy TAER storage); new
+  preset stored under a new NVS key, old key ignored after migration.
+- Clarify invert semantics per axis after preset mapping and cover with
+  tests.
+
+**Tests / acceptance**
+- `pc/radio_test.cpp`: preset table assigns every raw channel to the right
+  axis for AETR, TAER, RETA; custom transition; invert and trim still apply
+  after mapping; legacy storage migrates to the same effective values;
+  requesting RESET from content/menu tests leaves all radio fields intact
+  while resetting flight fields.
+- `pc/content_test.cpp` C5 updated: RESET restores flight defaults but not
+  radio channel order/invert/trim; a re-open/reboot-equivalent save/load
+  keeps the selected preset.
+- Device: set AETR, centre sticks with throttle low -> all axis bars centre
+  and throttle reports low, no pinned elevator; move each stick and verify
+  only its own bar moves; press RESET and confirm channel order remains.
+
+### v0.39 - frame budget, real-time simulation and raster fast paths
+
+**Scope**
+- Instrument physics/step time in `[sim]` (build vs physics vs render vs
+  push); record baseline for all six sites.
+- Optimise the hot path of `Glider::Update`/`ApplyPanelForces` (avoid
+  repeated trig/pow/divisions, precompute per-panel constants where safe,
+  reduce per-step aerofoil work) while preserving trajectories. Target
+  >= 2x physics throughput and keep positions within 0.05 m / speed within
+  0.01 m/s over a 20 s reference trajectory.
+- Make the simulation advance in real time at low fps: step budget based
+  on elapsed wall time, cap only to avoid spiral-of-death, never silently
+  run flight at 75% speed at 15 fps. Test with simulated 15 fps loop.
+- Render the attitude window (PIP) at half rate or only when its camera/
+  pose changes enough; it currently costs ~6.3-6.8 ms every frame. Any
+  reduction must keep the PIP test and visual update acceptable.
+- Raster fast paths: early reject fully occluded/behind patches, skip
+  needless clipping/setup, optimise photo backdrop lookup and luma/palette
+  reads, and cull non-visible heightfield triangles. Do not reduce
+  resolution or change the proven band push path.
+- Optional experiment (only if clean): overlap display push with next
+  band raster using DMA; ship only if `Y` band self-test and 200 frames are
+  identical to the baseline, otherwise revert and record.
+
+**Tests / acceptance**
+- Existing raster/band tests unchanged and green.
+- New `pc/physics_test.cpp` reference trajectory gate: fixed inputs over
+  20 s across planes/sites; assert position/speed tolerances before vs
+  after optimisation.
+- New simulated-frame-rate test: 10 s wall time at 15 fps yields 10.0 s
+  flight time within 1%; no runaway substeps.
+- Device `[sim]` table: physics cost and fps for all six sites; target
+  >= 20 fps on every site without dropping triangles, at the same visual
+  quality. Record before/after numbers in this roadmap.
+
+### v0.40 - menu scrolling, HUD toggle and in-flight setup access
+
+**Scope (owner's four requirements from v0.36 review)**
+- Add `HUD` setting row (`On`/`Off`, persisted in NVS, default `On`).
+  Off hides: speed/height/climb card, flight timer/best, CORE/SINK line,
+  wind vane, input name, and developer fps readout. Still visible: the
+  attitude window (its own row controls it), stick ring while touching,
+  and crash message. Toggle must work in flight and at the start screen.
+- Make the main menu scrollable so more rows fit: fixed footer with
+  RESET and RESUME always visible; scrollable list above for PLANE, VIEW,
+  ATTITUDE, HUD, SCENERY, WIND, TURB, EXPO, RADIO (and any future rows).
+  A thin scrollbar shows position. Swipes/drag scroll by whole rows; a row
+  changes only on a tap that was not a drag. Two serial keys (`[`/`]` or
+  documented equivalents) scroll for test tools.
+- RESET in v0.38 semantics: flight settings only, never radio setup.
+- Make SETUP accessible in flight without a permanently drawn button: a
+  single tap outside the touch-stick circle opens the menu (or the
+  alternative two-tap reveal; choose one and test it). Taps inside the
+  stick circle only move sticks and never open SETUP. A drag never opens
+  SETUP. Close with RESUME, a tap outside the panel, or 30 s inactivity.
+  Make sure accidental thumb hits near the stick cannot open it; show a
+  brief visual hint on boot/start instead of a persistent overlay button.
+- Start screen in the same style (can be split into v0.41 if layout work
+  is long): title, version, selected plane/site, buttons FLY / SETUP /
+  RADIO, paused simulation, redrawn only on input.
+
+**Tests / acceptance**
+- New `pc/menu_test.cpp` or expanded `content_test.cpp`:
+  all rows reachable at both scroll ends; footer always hit-testable;
+  HUD toggle state persists and hides/shows exactly the listed elements;
+  drag does not activate a row; reset does not touch radio; setup tap
+  inside stick circle does not open, outside opens, drag does not; timeout
+  closes; RESET/RESUME work at scroll extremes.
+- Device: frame dumps of menu top/bottom, HUD On/Off, setup closed/open;
+  touch each footer button and scroll gesture; verify no accidental menu
+  open from stick area.
+
+### v0.41 - HUD redesign and start screen visuals
+
+**Scope**
+- Replace the black banner HUD with a legible overlay matching the menu
+  palette: navy translucent/toned panels, slate rows, green title/lift,
+  orange sink, white labels, yellow values. No opaque black rectangles on
+  the flight view.
+- Layout proposal: top-left compact card (speed, AGL, climb + bar),
+  top-centre flight timer/best with wind vane, top-right attitude window
+  with small input label; fps only in dev builds. Keep all text within
+  the 31-character overlay limit; any text directly over sky gets a thin
+  navy outline/shadow. Must not overlap the PIP, setup tap region, or
+  stick ring.
+- Start screen with PICASIM title, version, plane/site summary, FLY /
+  SETUP / RADIO buttons; optional simple sky/terrain preview behind it.
+- Ensure HUD remains readable on bright sky/photo scenes and with HUD
+  layer off (only allowed items hidden).
+
+**Tests / acceptance**
+- `pc/hud_test.cpp`: assert no opaque black overlay rectangles in flight
+  HUD; text lengths <=31; bounding boxes avoid PIP/stick/start buttons;
+  HUD On/Off element visibility list matches exactly; overlay budget
+  headroom reported.
+- Device frame dumps of start screen, Meadow flight, MtnPhoto flight; HUD
+  render cost increase <= 1 ms raster over v0.39 baseline. Owner reviews
+  frames before tag.
+
+### v0.42 - scenery detail (measured, incremental)
+
+**Scope**
+- Add visual richness only where the measured frame budget allows:
+  varied ground colour per mesh vertex/shading in gullies, smoother sky
+  gradient, a few distant clouds/ridge layers, denser near-camera terrain
+  or improved heightfield near mesh, better wing/glider shading if cheap.
+- Each item ships independently with its own before/after raster/fps
+  numbers and frame dump; drop or defer any item that costs > 1.5 ms raster
+  or reduces any site below the v0.39 floor.
+- Never increase `.bss`/heap beyond safe limits (`heap` free target
+  >= 140 KB while flying on all sites; no `.flash.rodata` static data).
+
+**Tests / acceptance**
+- Per-item cost table and visual dump; all existing content/quality gates
+  green; all six sites measured after each item; no crash or heap
+  regression.
+
+### v0.43 (optional) - display push overlap
+
+- Only if v0.39-v0.42 leave the panel push as the bottleneck, implement
+  DMA/overlap of band push with rendering behind a compile/runtime flag;
+  verify `Y` band self-test, 200 consecutive identical frames, no garbling
+  when logs interleave, and measure fps. Revert immediately if any pixel
+  or timing regression appears.
+
+### Version order and commit rule
+
+| Version | Theme | Primary gate |
+| --- | --- | --- |
+| v0.37 | photo projection + occlusion + alignment | `pc/photo_test.cpp`, `photo_align.py`, device frames |
+| v0.38 | radio presets + reset isolation | radio/content tests + TX stick check |
+| v0.39 | frame budget + real-time physics | physics trajectory + device fps table |
+| v0.40 | menu scroll + HUD toggle + setup access | menu/content touch tests |
+| v0.41 | HUD/start screen visuals | hud test + device frames |
+| v0.42 | scenery detail | per-item cost + regression gates |
+| v0.43 | optional push overlap | self-test + 200-frame identity |
+
+For every version: edit only intended files (do not `git add -A`; preserve
+untracked probes), run `tools\check_fast.ps1` green, perform the listed
+device verification with COM5 free, then commit with
+`-c user.name="OpenCode" -c user.email="opencode@local"` and tag
+`v0.xx-<feature>`.
+
+### v0.37 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.37-photo-projection`.
+
+**Changes**
+- `src/render/renderer.*`:
+  - Photo lookup uses true spherical rays: azimuth uses `yaw + azOffset -
+    atan((x-centre)/focal)` (minus sign; the old plus sign mirrored the pan),
+    and elevation/azimuth are sampled from the real view ray rather than a
+    flat cylinder.
+  - Fast path: exact spherical bin coordinates at 16-pixel screen knots,
+    bilinearly interpolated in fixed-point Q8 integer units; pixel pairs share
+    one index/palette lookup and one 32-bit store (the v0.18 path). Cells whose
+    corner azimuth spread exceeds 22 degrees (only around the zenith/nadir in
+    steep views) use exact per-pixel rays with a fast hardware-float atan
+    approximation (max error 0.014 deg). Measured direction error of the grid
+    is <= 0.23 deg up to a 70 degree lens; pole cells cover the rest.
+  - Analytic skyline lookup uses the same negative sign convention.
+  - Added depth-only triangles (`AddDepthTriangle`) and a depth-only raster
+    path that writes depth without colour; it runs before the colour pass and
+    is clipped to the colour geometry's screen bounding box. Sorting is now a
+    shell sort (n log n) instead of O(n^2) insertion sort.
+- `src/terrain.cpp`: `AddPhotoOccluder` builds a frustum-culled depth-only
+  heightfield mesh within 500 m of the eye for `photoHeightfield` sites.
+- `src/main.cpp`: `configure_photo` frees the RAM panorama when switching to
+  the flash photo (heap flat across Mountains <-> MtnPhoto); palette copied to
+  a 512-byte RAM array; boot banner reports 0.37.
+- `tools/photo_align.py`: improved terrain classifier (ten consecutive terrain
+  rows, dark non-blue rule), meaningful-coverage mask (peak at least 100 m
+  inside the table, ray inside > 650 m), scores both orientations, verifies
+  the declared -90 deg rotation and fails on a non-clear winner.
+- `pc/photo_test.cpp` (added to `tools/check_fast.ps1`): P1/P1b spherical dots
+  vs `ProjectPoint` at six yaws, three pitches plus steep pitches; P2 pan
+  direction both ways; P3 flat-cylinder regression sensitivity; P4a synthetic
+  depth-only/occlusion; P4b real MtnPhoto heightfield occlusion.
+- `pc/content_test.cpp` C14 now uses the raw 513x513 heightfield and mirror
+  scoring like the Python tool, so a mirrored or mis-rotated bake fails.
+
+**Verification (all run, all green)**
+- `tools\\check_fast.ps1`: exit 0. Raster band tests, sun/ground, camera, all
+  wind/content/radio/bind/attitude/soar/quality gates pass.
+- `pc/photo_test.exe`: P1 54 dots worst 0.87 px; P1b steep pitches -85/-70/
+  +70/+85 worst 0.54 px; P2 turn right dx -44.0 (projected -43.8), turn left
+  +44.0 (+43.8); P3 old flat-cylinder error 2.21 deg at 18.1 deg elevation,
+  new centroid error 0.86 px; P4a behind marker 0 red / 76800 background,
+  front 2401 red / 74399 background / 0 other; P4b MtnPhoto ridge hit at
+  162 m (az 27 deg): behind 0 red / 76800 background, front 81 red / 76719
+  background.
+- `python tools\\photo_align.py`: usable coverage 741/1024 columns (72%);
+  normal best -90.0 deg (0.553 deg median error), next -91.0 (0.605), -89.0
+  (0.710); mirrored best +9.0 (0.899); declared -90 normal 0.553 vs mirrored
+  5.711; OK.
+- C14: usable 741/1024; normal best -90 (0.553), declared -90.0 (0.553),
+  mirror best +9 (0.899), mirror at declared 5.711 deg -> PASS.
+- Device (`cyd2usb`, COM5): boot banner `=== PicaSim CYD 0.37 ===`; MtnPhoto
+  frames dumped to `pc\\device_v037_mtn_launch.png`, `_2s.png`, `_5s.png`
+  show the pilot-view photo valley/hills, glider, HUD and attitude window.
+  `[sim]` on MtnPhoto: drop 0, verts 730 at launch, heap 215576; heap flat
+  across Mountains -> MtnPhoto -> Mountains -> MtnPhoto: 154068 -> 215524 ->
+  154068 -> 215524 (RAM panorama freed and reallocated at the same block);
+  launch raster ~39 ms, later ~24 ms, fps 11-12 (v0.36 baseline was 15 fps/
+  16.2 ms raster). The MtnPhoto launch depth occluder and the per-pair
+  spherical photo fill are the remaining costs; v0.39 owns the frame budget.
+  Field/Mountains overhead views stay at 11-14 fps (no 360 ms slow-path
+  spike).
+
+**Known follow-ups for v0.39**
+- MtnPhoto fps regressed from 15 to 11-12; photo backdrop fill measures about
+  17 ms (old flat cylinder was ~10-12 ms) and the launch occluder pass adds
+  about 10-16 ms while the glider bounding box is large. Meadow/Alpine/Coast
+  remain 16 fps / ~13 ms raster.
+- Field/Mountains overhead views sometimes add ~10-15 ms for flagged pole
+  cells; FastAtan2f could be shortened or pole cells pair-sampled if needed.

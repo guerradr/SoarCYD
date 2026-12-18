@@ -42,6 +42,49 @@ inline uint16_t Lerp565(uint16_t a, uint16_t b, float t) {
   const int bl = (int)(ab + (bb - ab) * t);
   return (uint16_t)((r << 11) | (g << 5) | bl);
 }
+
+// Fast atan2 for the exact fallback cells near a pole. A degree-3 minimax
+// polynomial for atan(x)/x on [0,1] is within 0.00024 rad (0.014 deg), far
+// inside the 0.25 deg budget, and uses hardware float multiply/add/divide
+// instead of libm's slow atan2f (~4x faster overall on the CYD).
+inline float FastAtanUnit(float x) {  // 0 <= x <= 1
+  const float u = x * x;
+  return x * (1.0f + u * (-0.326086445f + u * (0.155323199f + u * (-0.0440791591f))));
+}
+
+inline float FastAtan2f(float y, float x) {
+  const float ax = fabsf(x), ay = fabsf(y);
+  if (ax == 0.0f && ay == 0.0f) return 0.0f;
+  float a;
+  if (ay <= ax)
+    a = FastAtanUnit(ay / ax);
+  else
+    a = 1.57079633f - FastAtanUnit(ax / ay);
+  if (x < 0.0f) a = 3.14159265f - a;
+  return y < 0.0f ? -a : a;
+}
+
+// Photofield spherical sampler: screen-space knots every 16 pixels hold the
+// exact azimuth/elevation bin coordinate of dense spherical rays; each pixel
+// bilinearly interpolates between them. 16 divides both screen dimensions, so
+// cell and weight are bit operations (no tables, saving ~3 KB of DRAM). Kept
+// as fixed-point bin units (Q8): a few integer multiplies and shifts, no trig.
+// Away from a pole the worst direction error is <=0.23 deg up to a 70 deg lens
+// (fovY 1.22). Cells whose corner azimuths spread more than 22 deg are marked
+// in sPhotoExactMask (this happens only around the zenith/nadir in steep
+// views, where azimuth winds around a singularity); those cells alone use the
+// exact per-pixel ray with FastAtan2f. pc/photo_test checks the mapping.
+const int kPhotoSpacingShift = 4;
+const int kPhotoSpacing = 1 << kPhotoSpacingShift;
+const int kPhotoMaxCellsX = SCR_W / kPhotoSpacing;
+const int kPhotoMaxCellsY = SCR_H / kPhotoSpacing;
+const int kPhotoMaxKnotsX = kPhotoMaxCellsX + 1;
+const int kPhotoMaxKnotsY = kPhotoMaxCellsY + 1;
+static_assert(SCR_W % kPhotoSpacing == 0 && SCR_H % kPhotoSpacing == 0,
+              "photo knot grid needs screen dimensions divisible by spacing");
+static int32_t sPhotoAzK[kPhotoMaxKnotsY][kPhotoMaxKnotsX];
+static int32_t sPhotoElK[kPhotoMaxKnotsY][kPhotoMaxKnotsX];
+static uint32_t sPhotoExactMask[kPhotoMaxCellsY];
 }  // namespace
 
 //==============================================================================
@@ -113,6 +156,16 @@ void Renderer::SetVertexColour(int index, uint16_t colour) {
 
 //==============================================================================
 void Renderer::AddTriangleSmooth(int i0, int i1, int i2) {
+  AddTriangleImpl(i0, i1, i2, false);
+}
+
+//==============================================================================
+void Renderer::AddDepthTriangle(int i0, int i1, int i2) {
+  AddTriangleImpl(i0, i1, i2, true);
+}
+
+//==============================================================================
+void Renderer::AddTriangleImpl(int i0, int i1, int i2, bool depthOnly) {
   const RenderVVert in[3] = {vv_[i0], vv_[i1], vv_[i2]};
   const uint16_t colours[3] = {vcol_[i0], vcol_[i1], vcol_[i2]};
   const float nearZ = cam_.nearZ;
@@ -129,6 +182,7 @@ void Renderer::AddTriangleSmooth(int i0, int i1, int i2) {
     t.v[0] = (uint16_t)i0;
     t.v[1] = (uint16_t)i1;
     t.v[2] = (uint16_t)i2;
+    t.depthOnly = depthOnly ? 1 : 0;
     return;
   }
 
@@ -154,7 +208,7 @@ void Renderer::AddTriangleSmooth(int i0, int i1, int i2) {
   }
   for (int i = 1; i + 1 < n; ++i) {
     const uint16_t triCol[3] = {polyCol[0], polyCol[i], polyCol[i + 1]};
-    AddClipped(poly[0], poly[i], poly[i + 1], triCol);
+    AddClipped(poly[0], poly[i], poly[i + 1], triCol, depthOnly);
   }
 }
 
@@ -168,7 +222,7 @@ void Renderer::AddTriangle(int i0, int i1, int i2, uint16_t colour) {
 
 //==============================================================================
 void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const RenderVVert& c,
-                          const uint16_t colours[3]) {
+                          const uint16_t colours[3], bool depthOnly) {
   const float focal = FocalLength(h_, cam_);
   const RenderSVert s0 = ProjectPoint(w_, h_, focal, a);
   const RenderSVert s1 = ProjectPoint(w_, h_, focal, b);
@@ -189,15 +243,29 @@ void Renderer::AddClipped(const RenderVVert& a, const RenderVVert& b, const Rend
   t.s[0] = s0;
   t.s[1] = s1;
   t.s[2] = s2;
+  t.depthOnly = depthOnly ? 1 : 0;
 }
 
 //==============================================================================
 void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, const RenderSVert& c,
                                  const uint16_t colours[3], uint16_t* colourBuf,
-                                 uint16_t* depthBuf, int bandY, int bandH) {
+                                 uint16_t* depthBuf, int bandY, int bandH, bool depthOnly) {
 #ifdef RASTER_DEBUG
   printf("tri (%.2f,%.2f) (%.2f,%.2f) (%.2f,%.2f) band %d\n", a.x, a.y, b.x, b.y, c.x, c.y, bandY);
 #endif
+  const float minX = a.x < b.x ? (a.x < c.x ? a.x : c.x) : (b.x < c.x ? b.x : c.x);
+  const float maxX = a.x > b.x ? (a.x > c.x ? a.x : c.x) : (b.x > c.x ? b.x : c.x);
+  const float minY = a.y < b.y ? (a.y < c.y ? a.y : c.y) : (b.y < c.y ? b.y : c.y);
+  const float maxY = a.y > b.y ? (a.y > c.y ? a.y : c.y) : (b.y > c.y ? b.y : c.y);
+  if (depthOnly) {
+    // Depth-only surfaces only matter where a colour triangle can be drawn;
+    // the caller clipped this box to the frame's colour geometry. On the
+    // photofield that is the glider/shadow, so the heightfield costs almost
+    // nothing instead of rasterising the whole panel.
+    if (maxX < (float)depthClipX0_ || minX > (float)depthClipX1_ ||
+        maxY < (float)depthClipY0_ || minY > (float)depthClipY1_)
+      return;
+  }
   const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
   if (area == 0.0f) return;
   const float invArea = 1.0f / area;
@@ -209,11 +277,6 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
   const float cr = ((colours[2] >> 11) & 0x1F) * invArea, cg = ((colours[2] >> 5) & 0x3F) * invArea,
               cb = (colours[2] & 0x1F) * invArea;
 
-  const float minX = a.x < b.x ? (a.x < c.x ? a.x : c.x) : (b.x < c.x ? b.x : c.x);
-  const float maxX = a.x > b.x ? (a.x > c.x ? a.x : c.x) : (b.x > c.x ? b.x : c.x);
-  const float minY = a.y < b.y ? (a.y < c.y ? a.y : c.y) : (b.y < c.y ? b.y : c.y);
-  const float maxY = a.y > b.y ? (a.y > c.y ? a.y : c.y) : (b.y > c.y ? b.y : c.y);
-
   int y0 = (int)ceilf(minY);
   int y1 = (int)floorf(maxY);
   if (y0 < bandY) y0 = bandY;
@@ -222,6 +285,12 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
   int x1 = (int)floorf(maxX);
   if (x0 < 0) x0 = 0;
   if (x1 > w_ - 1) x1 = w_ - 1;
+  if (depthOnly) {
+    if (x0 < depthClipX0_) x0 = depthClipX0_;
+    if (x1 > depthClipX1_) x1 = depthClipX1_;
+    if (y0 < depthClipY0_) y0 = depthClipY0_;
+    if (y1 > depthClipY1_) y1 = depthClipY1_;
+  }
   if (y0 > y1 || x0 > x1) return;
 
   // Edge functions E(p) = (b-a) x (p-a); each is proportional to the opposite vertex's
@@ -287,6 +356,19 @@ void Renderer::RasteriseTriangle(const RenderSVert& a, const RenderSVert& b, con
     const int rowIdx = (y - bandY) * w_;
     uint16_t* col = colourBuf + rowIdx;
     uint16_t* dep = depthBuf + rowIdx;
+
+    if (depthOnly) {
+      // Depth-only pass (heightfield occluder): no colour fetch or write.
+      float invw = (w0 * a.invw + w1 * b.invw + w2 * c.invw) * invArea;
+      const float invwStep = -(e0dy * a.invw + e1dy * b.invw + e2dy * c.invw) * invArea;
+      for (int x = xs; x <= xe; ++x) {
+        const float v = invw * 16384.0f;
+        const uint16_t d = (uint16_t)(v < 0.0f ? 0.0f : (v > 65535.0f ? 65535.0f : v));
+        if (d > dep[x]) dep[x] = d;
+        invw += invwStep;
+      }
+      continue;
+    }
 
     if (wire) {
       for (int x = xs; x <= xe; ++x) {
@@ -554,30 +636,37 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
 // lists are a few hundred entries, so an O(n^2) sort costs well under a
 // millisecond and saves far more than that in rejected pixels.
 void Renderer::SortNearFirst() {
-  for (int i = 1; i < nt_; ++i) {
-    const STri t = tris_[i];
-    const float key = sv_[t.v[0]].invw + sv_[t.v[1]].invw + sv_[t.v[2]].invw;
-    int j = i - 1;
-    while (j >= 0) {
-      const STri& o = tris_[j];
-      const float ok = sv_[o.v[0]].invw + sv_[o.v[1]].invw + sv_[o.v[2]].invw;
-      if (ok >= key) break;
-      tris_[j + 1] = tris_[j];
-      --j;
+  // Shell sort keeps the comparison count near n log n; the photofield's
+  // depth-only heightfield mesh plus the glider pushes the list past a
+  // thousand triangles, where the old O(n^2) insertion sort was measurable.
+  static const int kGaps[] = {701, 301, 132, 57, 23, 10, 4, 1};
+  for (int g = 0; g != 8; ++g) {
+    const int gap = kGaps[g];
+    for (int i = gap; i < nt_; ++i) {
+      const STri t = tris_[i];
+      const float key = sv_[t.v[0]].invw + sv_[t.v[1]].invw + sv_[t.v[2]].invw;
+      int j = i;
+      while (j >= gap) {
+        const STri& o = tris_[j - gap];
+        const float ok = sv_[o.v[0]].invw + sv_[o.v[1]].invw + sv_[o.v[2]].invw;
+        if (ok >= key) break;
+        tris_[j] = o;
+        j -= gap;
+      }
+      tris_[j] = t;
     }
-    tris_[j + 1] = t;
-  }
-  for (int i = 1; i < nc_; ++i) {
-    const CTri t = clipped_[i];
-    const float key = t.s[0].invw + t.s[1].invw + t.s[2].invw;
-    int j = i - 1;
-    while (j >= 0) {
-      const CTri& o = clipped_[j];
-      if (o.s[0].invw + o.s[1].invw + o.s[2].invw >= key) break;
-      clipped_[j + 1] = clipped_[j];
-      --j;
+    for (int i = gap; i < nc_; ++i) {
+      const CTri t = clipped_[i];
+      const float key = t.s[0].invw + t.s[1].invw + t.s[2].invw;
+      int j = i;
+      while (j >= gap) {
+        const CTri& o = clipped_[j - gap];
+        if (o.s[0].invw + o.s[1].invw + o.s[2].invw >= key) break;
+        clipped_[j] = o;
+        j -= gap;
+      }
+      clipped_[j] = t;
     }
-    clipped_[j + 1] = t;
   }
 }
 
@@ -629,6 +718,80 @@ void Renderer::Flush() {
     rasterUs_ += FlushNowUs() - t0;
   }
 
+  // Depth-only occluders only matter where a colour triangle can be drawn.
+  // Their rasterisation is clipped to the colour geometry's screen bounding
+  // box: on the photofield that is just the glider and its shadow, so the
+  // heightfield never scans the whole panel. Exact because no other pass reads
+  // the depth buffer.
+  bool hasDepth = false;
+  for (int i = 0; i != nt_; ++i)
+    if (tris_[i].depthOnly) {
+      hasDepth = true;
+      break;
+    }
+  if (!hasDepth)
+    for (int i = 0; i != nc_; ++i)
+      if (clipped_[i].depthOnly) {
+        hasDepth = true;
+        break;
+      }
+  if (hasDepth) {
+    float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
+    bool any = false;
+    for (int i = 0; i != nt_; ++i) {
+      const STri& t = tris_[i];
+      if (t.depthOnly) continue;
+      float tx0 = sv_[t.v[0]].x, tx1 = tx0, ty0 = sv_[t.v[0]].y, ty1 = ty0;
+      for (int k = 1; k != 3; ++k) {
+        const RenderSVert& s = sv_[t.v[k]];
+        tx0 = Minimum(tx0, s.x);
+        tx1 = Maximum(tx1, s.x);
+        ty0 = Minimum(ty0, s.y);
+        ty1 = Maximum(ty1, s.y);
+      }
+      if (tx1 < 0.0f || tx0 > (float)(w_ - 1) || ty1 < 0.0f || ty0 > (float)(h_ - 1))
+        continue;
+      bx0 = Minimum(bx0, Maximum(tx0, 0.0f));
+      bx1 = Maximum(bx1, Minimum(tx1, (float)(w_ - 1)));
+      by0 = Minimum(by0, Maximum(ty0, 0.0f));
+      by1 = Maximum(by1, Minimum(ty1, (float)(h_ - 1)));
+      any = true;
+    }
+    for (int i = 0; i != nc_; ++i) {
+      const CTri& t = clipped_[i];
+      if (t.depthOnly) continue;
+      float tx0 = t.s[0].x, tx1 = tx0, ty0 = t.s[0].y, ty1 = ty0;
+      for (int k = 1; k != 3; ++k) {
+        tx0 = Minimum(tx0, t.s[k].x);
+        tx1 = Maximum(tx1, t.s[k].x);
+        ty0 = Minimum(ty0, t.s[k].y);
+        ty1 = Maximum(ty1, t.s[k].y);
+      }
+      if (tx1 < 0.0f || tx0 > (float)(w_ - 1) || ty1 < 0.0f || ty0 > (float)(h_ - 1))
+        continue;
+      bx0 = Minimum(bx0, Maximum(tx0, 0.0f));
+      bx1 = Maximum(bx1, Minimum(tx1, (float)(w_ - 1)));
+      by0 = Minimum(by0, Maximum(ty0, 0.0f));
+      by1 = Maximum(by1, Minimum(ty1, (float)(h_ - 1)));
+      any = true;
+    }
+    if (!any) {
+      hasDepth = false;
+    } else {
+      int x0 = (int)floorf(bx0) - 1, x1 = (int)ceilf(bx1) + 1;
+      int y0 = (int)floorf(by0) - 1, y1 = (int)ceilf(by1) + 1;
+      if (x0 < 0) x0 = 0;
+      if (y0 < 0) y0 = 0;
+      if (x1 > w_ - 1) x1 = w_ - 1;
+      if (y1 > h_ - 1) y1 = h_ - 1;
+      depthClipX0_ = x0;
+      depthClipY0_ = y0;
+      depthClipX1_ = x1;
+      depthClipY1_ = y1;
+      hasDepth = x0 <= x1 && y0 <= y1;
+    }
+  }
+
   // Horizon row: where a horizontal view ray projects. This camera has no
   // roll, so the horizon is a single row. Everything below it is ground.
   const float focal = FocalLength(h_, cam_);
@@ -640,36 +803,100 @@ void Renderer::Flush() {
   // wholly above the minimum or below the maximum are single-colour fills, so
   // only the few rows that straddle the skyline pay per-pixel work.
   static int16_t skyRow[SCR_W];
-  static uint16_t photoAz[SCR_W];
+  static float photoColA[SCR_W];
+  static int32_t photoRowAz[kPhotoMaxKnotsX];
+  static int32_t photoRowEl[kPhotoMaxKnotsX];
   const bool useSky = skyline_ != nullptr && skylineN_ > 0;
   int skyRowMin = h_, skyRowMax = -1;
   const float pitch = asinf(ClampToRange(cam_.forward.z, -1.0f, 1.0f));
-  const float fovX = 2.0f * atanf(tanf(cam_.fovY * 0.5f) * (float)w_ / (float)h_);
   const float yaw = atan2f(cam_.forward.y, cam_.forward.x);
-  if (photo_ && photo_->cell) {
-    // Azimuth band per column, once for the frame. Baked photographs run at
-    // 512 columns, so the index is 16-bit. The angle is the exact projection
-    // angle, atan((x - centre) / focal), not a linear fraction of the field of
-    // view: at the pilot's 50-70 degree lens the linear version put the edges
-    // several degrees off, which is exactly what made the image feel wrong as
-    // the model flew across the view.
-    const int azBins = photo_->az;
-    const float cx = 0.5f * (float)w_;
-    const float azBase = yaw + (photo_->azOffset != 0.0f ? photo_->azOffset : 0.0f);
-    for (int x = 0; x != w_; ++x) {
-      float th = azBase + atanf(((float)x + 0.5f - cx) / focal);
-      while (th > 3.14159265f) th -= 6.2831853f;
-      while (th < -3.14159265f) th += 6.2831853f;
-      int a = (int)((th + 3.14159265f) / 6.2831853f * (float)azBins);
-      if (a < 0) a = 0;
-      if (a >= azBins) a = azBins - 1;
-      photoAz[x] = (uint16_t)a;
+  const float cx = 0.5f * (float)w_;
+  const float cy = 0.5f * (float)h_;
+  const bool photoOk =
+      photo_ != nullptr && photo_->cell != nullptr && photo_->az > 0 && photo_->el > 0;
+  bool photoFast = false;
+  int photoCellsX = 0, photoCellsY = 0;
+  float photoDx = 1.0f, photoDy = 1.0f;
+  float photoCp = 1.0f, photoSp = 0.0f;
+  float photoAzScaleBins = 0.0f, photoElScaleBins = 0.0f, photoAzBaseRad = 0.0f;
+  int32_t photoAzBaseQ = 0;
+  if (photoOk) {
+    // True spherical mapping: each screen pixel is a world ray, not a column
+    // of a cylinder. For a no-roll camera (yaw/pitch) a pixel's view-space ray
+    // is (a, b, 1); its horizontal forward part is D = cos(p) - b sin(p), its
+    // vertical part V = sin(p) + b cos(p), so
+    //   azimuth relative to heading = atan2(-a, D)   (screen +x is right/lower az)
+    //   elevation                   = atan2(V, sqrt(D^2 + a^2)).
+    // The grid covers the whole screen; only cells flagged exact (around a
+    // pole singularity in steep views) bypass it for per-pixel exact rays.
+    photoFast = w_ == SCR_W && h_ == SCR_H;
+    photoCp = cosf(pitch);
+    photoSp = sinf(pitch);
+    photoAzScaleBins = (float)photo_->az / 6.2831853f;
+    const float elSpan = photo_->elTop - photo_->elBottom;
+    photoElScaleBins = elSpan != 0.0f ? (float)photo_->el / elSpan : 0.0f;
+    photoAzBaseRad = yaw + (photo_->azOffset != 0.0f ? photo_->azOffset : 0.0f) + 3.14159265f;
+    if (photoFast) {
+      photoCellsX = kPhotoMaxCellsX;
+      photoCellsY = kPhotoMaxCellsY;
+      photoDx = (float)kPhotoSpacing;
+      photoDy = (float)kPhotoSpacing;
+      const float azScaleQ = photoAzScaleBins * 256.0f;
+      const float elScaleQ = photoElScaleBins * 256.0f;
+      for (int j = 0; j <= photoCellsY; ++j) {
+        const float b = (cy - (float)j * photoDy) / focal;
+        const float D = photoCp - b * photoSp;
+        const float V = photoSp + b * photoCp;
+        for (int i = 0; i <= photoCellsX; ++i) {
+          const float a = ((float)i * photoDx - cx) / focal;
+          const float azRel = FastAtan2f(-a, D);
+          const float el = FastAtan2f(V, sqrtf(D * D + a * a));
+          const float azv = azRel * azScaleQ;
+          sPhotoAzK[j][i] = (int32_t)(azv >= 0.0f ? azv + 0.5f : azv - 0.5f);
+          const float elv = (photo_->elTop - el) * elScaleQ;
+          sPhotoElK[j][i] = (int32_t)(elv >= 0.0f ? elv + 0.5f : elv - 0.5f);
+        }
+      }
+      const float azBase = photoAzBaseRad * azScaleQ;
+      photoAzBaseQ = (int32_t)(azBase >= 0.0f ? azBase + 0.5f : azBase - 0.5f);
+      // Normalise the base to [0, azBins) so the inner loop only needs two
+      // conditional subtracts (azRel is within [-pi, pi] = +-half a turn).
+      const int32_t azTurnQ = photo_->az << 8;
+      while (photoAzBaseQ >= azTurnQ) photoAzBaseQ -= azTurnQ;
+      while (photoAzBaseQ < 0) photoAzBaseQ += azTurnQ;
+      // Flag the cells around a pole/cut where bilinear azimuth interpolation
+      // exceeds the direction-error budget. 22 degrees of corner azimuth spread
+      // flags <= ~40 cells only in steep views and keeps unflagged error
+      // <= 0.23 deg up to a 70 degree lens.
+      const int32_t azRangeQ = (int32_t)(22.0f * 0.0174532925f * azScaleQ);
+      for (int j = 0; j != photoCellsY; ++j) {
+        uint32_t mask = 0;
+        for (int c = 0; c != photoCellsX; ++c) {
+          int32_t mn = sPhotoAzK[j][c], mx = mn;
+          int32_t v = sPhotoAzK[j][c + 1];
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+          v = sPhotoAzK[j + 1][c];
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+          v = sPhotoAzK[j + 1][c + 1];
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+          if (mx - mn > azRangeQ) mask |= (1u << c);
+        }
+        sPhotoExactMask[j] = mask;
+      }
+    } else {
+      for (int x = 0; x != w_; ++x) photoColA[x] = ((float)x + 0.5f - cx) / focal;
     }
   }
   if (useSky) {
     for (int x = 0; x != w_; ++x) {
-      const float dth = ((float)x + 0.5f - w_ * 0.5f) / (float)w_ * fovX;
-      float th = yaw + dth;
+      // Screen +x is the camera's right (forward x up), which is a SMALLER
+      // world azimuth. Subtract the exact projected angle; the old plus sign
+      // panned the skyline backwards.
+      const float dth = atanf(((float)x + 0.5f - cx) / focal);
+      float th = yaw - dth;
       while (th > 3.14159265f) th -= 6.2831853f;
       while (th < -3.14159265f) th += 6.2831853f;
       int idx = (int)((th + 3.14159265f) / 6.2831853f * (float)skylineN_);
@@ -697,32 +924,104 @@ void Renderer::Flush() {
       const uint16_t skyC = Lerp565(skyTop_, skyHorizon_, t);
       uint16_t* dst = colour + row * w_;
       const uint16_t farC = BackdropColourAtRow(y);
-      if (photo_ && photo_->cell) {
-        // Photofield: one index fetch and one palette fetch per pixel. The
-        // elevation row is fixed for the row, so only the column is looked up.
-        // The panorama is the whole backdrop: past the top or bottom row the
-        // edge row is extended to the zenith or the nadir.
-        // Exact elevation for the row: atan, not a linear fraction of the
-        // field of view (the linear form was up to four degrees out at the
-        // edge of the pilot lens). One atanf per row is nothing next to the
-        // 320 palette lookups that follow.
-        const float el = pitch + atanf((0.5f * (float)h_ - ((float)y + 0.5f)) / focal);
-        int eb = (int)((photo_->elTop - el) / (photo_->elTop - photo_->elBottom) *
-                       (float)photo_->el);
-        if (eb < 0) eb = 0;
-        if (eb >= photo_->el) eb = photo_->el - 1;
-          const uint8_t* rowCells = photo_->cell + eb * photo_->az;
-          const uint16_t* pal = photo_->palette;
-          // One lookup per two pixels, one 32-bit store: the photofield has
-          // 1024 columns over the full turn, so a texel is under two screen
-          // pixels wide and a shared pair loses nothing.
-          int x = 0;
-          for (; x + 1 < w_; x += 2) {
-            const uint16_t c = pal[rowCells[photoAz[x]]];
-            ((uint32_t*)dst)[x >> 1] = (uint32_t)c | ((uint32_t)c << 16);
+      if (photoOk) {
+        const uint8_t* cellBase = photo_->cell;
+        const uint16_t* pal = photo_->palette;
+        const int azBins = photo_->az;
+        const int elBins = photo_->el;
+        if (photoFast) {
+          // Interpolate the two knot rows down to this row once, then each
+          // pixel is two bilinear lookups in fixed-point bin units.
+          const int j0 = y >> kPhotoSpacingShift;
+          const int fy = (int)((((unsigned)y & (kPhotoSpacing - 1)) << (8 - kPhotoSpacingShift)) +
+                               (1 << (7 - kPhotoSpacingShift)));
+          for (int i = 0; i <= photoCellsX; ++i) {
+            const int32_t a0 = sPhotoAzK[j0][i], a1 = sPhotoAzK[j0 + 1][i];
+            photoRowAz[i] = a0 + (((a1 - a0) * fy + 128) >> 8);
+            const int32_t e0 = sPhotoElK[j0][i], e1 = sPhotoElK[j0 + 1][i];
+            photoRowEl[i] = e0 + (((e1 - e0) * fy + 128) >> 8);
           }
-          for (; x < w_; ++x) dst[x] = pal[rowCells[photoAz[x]]];
+          // One lookup per two pixels, one 32-bit store (the v0.18 path): the
+          // 1024-column photograph has nearly two screen pixels per texel, and
+          // halving the flash index+palette loads is worth ~15 ms on the CYD.
+          // Cells flagged exact (around a pole) evaluate every pixel instead.
+          const uint32_t exactMask = sPhotoExactMask[j0];
+          const float rowB = (cy - ((float)y + 0.5f)) / focal;
+          const float rowD = photoCp - rowB * photoSp;
+          const float rowV = photoSp + rowB * photoCp;
+          const int azTurn = azBins << 8;  // +1 turn keeps the shift non-negative
+          int azShift = 0;
+          while ((1 << azShift) < azBins) ++azShift;
+          const bool azPow2 = (1 << azShift) == azBins;
+          for (int c = 0; c < photoCellsX; ++c) {
+            const int xStart = c << kPhotoSpacingShift;
+            const int xMax = Minimum(xStart + kPhotoSpacing, w_);
+            if (exactMask & (1u << c)) {
+              // Exact ray per pixel (also the fast polynomial atan2); only a
+              // few cells near the zenith/nadir ever take this branch.
+              for (int x = xStart; x < xMax; ++x) {
+                const float a = ((float)x + 0.5f - cx) / focal;
+                const float azRel = FastAtan2f(-a, rowD);
+                const float el = FastAtan2f(rowV, sqrtf(rowD * rowD + a * a));
+                const float u = (photoAzBaseRad + azRel) * photoAzScaleBins;
+                int ab = (int)floorf(u);
+                while (ab >= azBins) ab -= azBins;
+                while (ab < 0) ab += azBins;
+                int eb = (int)floorf((photo_->elTop - el) * photoElScaleBins);
+                if (eb < 0) eb = 0;
+                else if (eb >= elBins) eb = elBins - 1;
+                dst[x] = pal[cellBase[eb * azBins + ab]];
+              }
+              continue;
+            }
+            const int32_t daz = photoRowAz[c + 1] - photoRowAz[c];
+            const int32_t del = photoRowEl[c + 1] - photoRowEl[c];
+            // The first pair's midpoint is 1/16 into the cell; each pair steps
+            // 2/16 = 1/8. Incrementing avoids two multiplies per pixel pair.
+            int32_t azQ = photoAzBaseQ + photoRowAz[c] + ((daz + 8) >> 4);
+            int32_t elQ = photoRowEl[c] + ((del + 8) >> 4);
+            const int32_t azStep = daz >> 3;
+            const int32_t elStep = del >> 3;
+            for (int x = xStart; x < xMax; x += 2) {
+              int a = (azQ + azTurn) >> 8;
+              if (a >= azBins) a -= azBins;
+              if (a >= azBins) a -= azBins;
+              int e = elQ >> 8;
+              if (e < 0) e = 0;
+              else if (e >= elBins) e = elBins - 1;
+              const int cellIdx = azPow2 ? ((e << azShift) | a) : (e * azBins + a);
+              const uint16_t col = pal[cellBase[cellIdx]];
+              if (x + 1 < w_) {
+                // Screen rows are SCR_W=320 wide and x is even, so this is aligned.
+                ((uint32_t*)dst)[x >> 1] = (uint32_t)col | ((uint32_t)col << 16);
+              } else {
+                dst[x] = col;
+              }
+              azQ += azStep;
+              elQ += elStep;
+            }
+          }
           continue;
+        }
+        // Exact per-pixel spherical rays for non-screen targets (never the
+        // 320x240 panel, which always uses the grid above).
+        const float b = (cy - ((float)y + 0.5f)) / focal;
+        const float D = photoCp - b * photoSp;
+        const float V = photoSp + b * photoCp;
+        for (int x = 0; x != w_; ++x) {
+          const float a = photoColA[x];
+          const float azRel = FastAtan2f(-a, D);
+          const float el = FastAtan2f(V, sqrtf(D * D + a * a));
+          const float u = (photoAzBaseRad + azRel) * photoAzScaleBins;
+          int ab = (int)floorf(u);
+          while (ab >= azBins) ab -= azBins;
+          while (ab < 0) ab += azBins;
+          int eb = (int)floorf((photo_->elTop - el) * photoElScaleBins);
+          if (eb < 0) eb = 0;
+          else if (eb >= elBins) eb = elBins - 1;
+          dst[x] = pal[cellBase[eb * azBins + ab]];
+        }
+        continue;
       }
       if (!useSky) {
         // No skyline: the original backdrop - sky above the horizon, ground
@@ -747,8 +1046,32 @@ void Renderer::Flush() {
     // bottom-to-top, which their column marching relies on.
     if (bgFn_) bgFn_(bandY, bandH_, colour, depthBuf, bgCtx_);
 
+    // Depth-only occluders first: they seed the depth buffer without writing
+    // colour (the photofield's heightfield), so the colour triangles below are
+    // rejected behind photographed ridges while the photo itself is untouched.
+    if (hasDepth) {
+      for (int i = 0; i != nt_; ++i) {
+        const STri& t = tris_[i];
+        if (!t.depthOnly) continue;
+        const RenderSVert& a = sv_[t.v[0]];
+        const RenderSVert& b = sv_[t.v[1]];
+        const RenderSVert& c = sv_[t.v[2]];
+        if (Maximum(a.y, Maximum(b.y, c.y)) < (float)bandY) continue;
+        if (Minimum(a.y, Minimum(b.y, c.y)) >= (float)(bandY + bandH_)) continue;
+        const uint16_t colours[3] = {vcol_[t.v[0]], vcol_[t.v[1]], vcol_[t.v[2]]};
+        RasteriseTriangle(a, b, c, colours, colour, depthBuf, bandY, bandH_, true);
+      }
+      for (int i = 0; i != nc_; ++i) {
+        const CTri& t = clipped_[i];
+        if (!t.depthOnly) continue;
+        if (Maximum(t.s[0].y, Maximum(t.s[1].y, t.s[2].y)) < (float)bandY) continue;
+        if (Minimum(t.s[0].y, Minimum(t.s[1].y, t.s[2].y)) >= (float)(bandY + bandH_)) continue;
+        RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, bandH_, true);
+      }
+    }
     for (int i = 0; i != nt_; ++i) {
       const STri& t = tris_[i];
+      if (t.depthOnly) continue;
       const RenderSVert& a = sv_[t.v[0]];
       const RenderSVert& b = sv_[t.v[1]];
       const RenderSVert& c = sv_[t.v[2]];
@@ -759,13 +1082,14 @@ void Renderer::Flush() {
       if (Maximum(a.y, Maximum(b.y, c.y)) < (float)bandY) continue;
       if (Minimum(a.y, Minimum(b.y, c.y)) >= (float)(bandY + bandH_)) continue;
       const uint16_t colours[3] = {vcol_[t.v[0]], vcol_[t.v[1]], vcol_[t.v[2]]};
-      RasteriseTriangle(a, b, c, colours, colour, depthBuf, bandY, bandH_);
+      RasteriseTriangle(a, b, c, colours, colour, depthBuf, bandY, bandH_, false);
     }
     for (int i = 0; i != nc_; ++i) {
       const CTri& t = clipped_[i];
+      if (t.depthOnly) continue;
       if (Maximum(t.s[0].y, Maximum(t.s[1].y, t.s[2].y)) < (float)bandY) continue;
       if (Minimum(t.s[0].y, Minimum(t.s[1].y, t.s[2].y)) >= (float)(bandY + bandH_)) continue;
-      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, bandH_);
+      RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, bandH_, false);
     }
 
     DrawOverlays(colour, bandY, bandH_);
