@@ -35,6 +35,23 @@ struct TerrainStyle {
   // Pilot view only: the scenery is a photograph taken from one point, so the
   // chase camera would show it from somewhere that never existed.
   bool pilotOnly;
+  // The ground is PicaSim's panorama heightfield (src/data/ds_heightmap.h)
+  // rather than the analytic ridge: the photograph shows a real valley, so the
+  // surface the glider collides with must be the same one. Implies no analytic
+  // mesh; pilotOnly is implied too.
+  bool photoHeightfield;
+  // The scene's own wind bearing, in degrees, PicaSim's Panorama.xml convention
+  // (the direction the wind comes FROM). Only a panorama that carries a real
+  // one sets this; 0 means "derive it from the slope" (see
+  // Terrain::WindDirection) - no scenery here has a due-north wind. The launch
+  // is always into the wind, so this decides which way the model is thrown.
+  float windBearingDeg;
+  // Azimuth rotation of the photograph relative to the world frame, radians.
+  // PicaSim sets Skybox::SetOffset(-90) for TYPE_PANORAMA and renders the
+  // skybox rotated by -offset, so the baked strip is sampled at world azimuth
+  // + this. Measured against the heightfield silhouette by
+  // tools/photo_align.py: the correlation peaks at -85..-90 degrees.
+  float photoAzOffset;
 };
 
 class Terrain {
@@ -50,6 +67,18 @@ class Terrain {
   float Height(float x, float y) const;
   // Local gradient (dh/dx, dh/dy) - used for slope lift and shading.
   void Gradient(float x, float y, float* gx, float* gy) const;
+  // Half-width of the stencil the slope lift uses. The heightfield stores one
+  // sample per 20 m, so a 2 m stencil would read quantised noise; the analytic
+  // ridges are smooth and keep their 2 m.
+  float LiftStencil() const { return Style().photoHeightfield ? 15.0f : 2.0f; }
+  // The photofield's camera point, in world metres (PicaSim's Panorama.xml
+  // cameraPos moved into the terrain's own frame).
+  Vec3 PhotoCamera() const;
+  // The direction the wind blows TOWARD, unit length. PicaSim's
+  // Environment::GetWindDirection is -(cos bearing, sin bearing); a scene
+  // without a bearing gets the fall line at its launch point, so the air always
+  // climbs the face the glider launches over. The launch is -this.
+  Vec3 WindDirection() const;
   // A launch spot on the windward slope, and the uphill direction there.
   void LaunchSite(Vec3* pos, Vec3* uphill) const;
 

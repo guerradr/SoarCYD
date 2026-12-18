@@ -6,8 +6,12 @@
 //   R5 TRIM captures the current sticks as centre
 //   R6 the page's rows and buttons respond where they are drawn
 //   R7 a tap outside the page closes it, and BACK closes it
+//   R8 the bind row: hit zones, protocol cycle, start and stop
+//   R9 a running bind is not closed by an outside tap
+//   R10 every bind status line fits the 31-character overlay limit
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "../src/radio.h"
 #include "../src/ui/radio_page.h"
@@ -126,6 +130,88 @@ int main() {
     page.Touch(150, 60, &r, mapped, &changed);
     const bool insideStays = page.IsOpen();
     Check("R7 outside closes, inside stays", outsideCloses && insideStays, "");
+
+    // R8: the bind row (drawn at y 142..166): button x 12..78, protocol
+    // x 82..214.  Tied to the layout the same way R6 is.
+    {
+      RadioPage bp;
+      bp.Open();
+      dsm_bind b;
+      DsmBindReset(&b);
+      bp.SetBind(&b);
+      RadioSettings br;
+      bool bchanged = false;
+      int hit = -1;
+      const bool zones =
+          RadioPage::OnBind(12 + 10, 142 + 10, &hit) && hit == RadioPage::kBindStart &&
+          RadioPage::OnBind(82 + 10, 142 + 10, &hit) && hit == RadioPage::kBindProtocol &&
+          !RadioPage::OnBind(220, 142 + 10, &hit) && !RadioPage::OnBind(22, 130, &hit);
+
+      bp.Touch(12 + 10, 142 + 10, &br, mapped, &bchanged);
+      const bool requested = bp.TakeBindRequest() && !bp.TakeBindRequest() && !bchanged;
+      const int p0 = bp.BindPulses();
+      bp.Touch(82 + 10, 142 + 10, &br, mapped, &bchanged);
+      const int p1 = bp.BindPulses();
+      bp.Touch(82 + 10, 142 + 10, &br, mapped, &bchanged);
+      const int p2 = bp.BindPulses();
+      const bool cycled = p0 == 3 && p1 == 5 && p2 == 9;
+
+      // A running bind turns the button into cancel and locks the protocol.
+      DsmBindStart(&b, 3, 0);
+      bp.Touch(12 + 10, 142 + 10, &br, mapped, &bchanged);
+      const bool cancel = bp.TakeBindCancel() && !bp.TakeBindRequest();
+      bp.Touch(82 + 10, 142 + 10, &br, mapped, &bchanged);
+      const bool locked = bp.Protocol() == 2 && bp.BindPulses() == 9;
+
+      snprintf(buf, sizeof buf, "zones %d request %d cycle %d/%d/%d cancel %d locked %d",
+               (int)zones, (int)requested, p0, p1, p2, (int)cancel, (int)locked);
+      Check("R8 bind row: zones, protocol cycle, start and stop",
+            zones && requested && cycled && cancel && locked, buf);
+    }
+
+    // R9: a stray outside tap must not close a running bind; idle closes.
+    {
+      RadioPage bp;
+      bp.Open();
+      dsm_bind b;
+      DsmBindReset(&b);
+      bp.SetBind(&b);
+      RadioSettings br;
+      bool bchanged = false;
+      DsmBindStart(&b, 5, 0);
+      bp.Touch(2, 2, &br, mapped, &bchanged);
+      const bool stays = bp.IsOpen();
+      DsmBindCancel(&b, 100);
+      bp.Touch(2, 2, &br, mapped, &bchanged);
+      const bool closes = !bp.IsOpen();
+      snprintf(buf, sizeof buf, "active stays %d, cancelled closes %d", (int)stays, (int)closes);
+      Check("R9 outside tap is ignored while a bind runs", stays && closes, buf);
+    }
+
+    // R10: every status string fits Renderer::Text's 31-character overlay.
+    {
+      dsm_bind sb;
+      DsmBindReset(&sb);
+      char line[64] = "";
+      const int states[] = {DSM_BIND_IDLE,     DSM_BIND_WAIT_UNPLUG, DSM_BIND_WAIT_REPLUG,
+                            DSM_BIND_SETTLE,   DSM_BIND_LISTEN,    DSM_BIND_DONE,
+                            DSM_BIND_FAILED,   DSM_BIND_CANCELLED};
+      int worst = 0;
+      bool allFit = true;
+      for (int i = 0; i != 8; ++i) {
+        sb.state = states[i];
+        sb.pulses = 9;
+        sb.frames_end = 4294967295u;
+        RadioPage::BindStatus(line, sizeof line, i == 0 ? nullptr : &sb);
+        const int len = (int)strlen(line);
+        if (len == 0 || len > 31) allFit = false;
+        if (len > worst) worst = len;
+      }
+      RadioPage::BindStatus(line, sizeof line, nullptr);
+      const bool defOk = strncmp(line, "BIND", 4) == 0;
+      snprintf(buf, sizeof buf, "longest %d of 31, default %d", worst, (int)defOk);
+      Check("R10 every bind status fits the 31-char overlay", allFit && defOk, buf);
+    }
   }
 
   printf(gFail == 0 ? "OK: radio setup checks passed\n" : "FAILED %d check(s)\n", gFail);

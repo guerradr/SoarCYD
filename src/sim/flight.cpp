@@ -132,10 +132,14 @@ Vec3 World::WindAt(const Vec3& pos) const {
   }
   // Ridge lift: the air rises where the wind blows into a slope.
   if (terrain != nullptr) {
-    const float e = 2.0f;
+    // Stencil width from the site: the analytic ridges are smooth and use 2 m,
+    // the photofield heightfield has one sample per 20 m and needs more.
+    const float e = terrain->LiftStencil();
     const float hx = (terrain->Height(pos.x + e, pos.y) - terrain->Height(pos.x - e, pos.y)) / (2 * e);
     const float hy = (terrain->Height(pos.x, pos.y + e) - terrain->Height(pos.x, pos.y - e)) / (2 * e);
-    const float lift = -(w.x * hx + w.y * hy);
+    // Air rises where the wind runs INTO the slope, i.e. along the gradient
+    // (the uphill direction). Positive = lift, negative = the lee.
+    const float lift = w.x * hx + w.y * hy;
     const float fade = 1.0f / (1.0f + agl / 40.0f);
     if (lift > 0.0f) {
       w.z += Minimum(lift * fade, 8.0f);

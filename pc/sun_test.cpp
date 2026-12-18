@@ -92,9 +92,11 @@ int main() {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
   const Vec3 p(site.x, site.y, site.z + 25.0f);
-  const Vec3 contour(-uphill.y, uphill.x, 0);
-  const float launchYaw = atan2f(contour.y, contour.x);
-  const Vec3 camPos = p - contour * 6.0f + Vec3(0, 0, 2.0f);
+  // main.cpp launches into the wind (PicaSim Aeroplane::LaunchNormal), so the
+  // chase view looks back along the throw, not along the contour.
+  const Vec3 heading(-uphill.x, -uphill.y, 0);
+  const float launchYaw = atan2f(heading.y, heading.x);
+  const Vec3 camPos = p - heading * 6.0f + Vec3(0, 0, 2.0f);
 
   Renderer r;
   Camera cam = MakeCamera(camPos, launchYaw, 0.26f);
@@ -146,7 +148,7 @@ int main() {
   // A quad placed 200 m along the sun's own line of sight, big enough to cover
   // the whole disc: if the depth test works, every sun pixel must disappear.
   {
-    const Vec3 dir = Vec3(0.17235f, 0.97747f, 0.12187f);
+    const Vec3 dir = Vec3(0.97747f, 0.17235f, 0.12187f);
     const Vec3 c = cam.pos + dir * 200.0f;
     const Vec3 sr(cam.view.r0.x, cam.view.r0.y, cam.view.r0.z);
     const Vec3 su(cam.view.r1.x, cam.view.r1.y, cam.view.r1.z);

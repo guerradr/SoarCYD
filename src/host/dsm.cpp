@@ -163,3 +163,58 @@ void DsmDumpRaw(int ms) {
   }
   if (n & 15) Serial.println();
 }
+
+//------------------------------------------------------------------------------
+void DsmBindBegin(dsm_bind* b, int pulses) {
+  Serial1.end();
+  pinMode(dsmPin, INPUT_PULLDOWN);
+  DsmBindStart(b, pulses, millis());
+  Serial.printf("[dsm] bind: %d pulses (%s)\n", b->pulses, DsmBindName(b->pulses));
+  Serial.println("[dsm] unplug the satellite, then plug it back in");
+}
+
+bool DsmBindService(dsm_bind* b, dsm_state* s) {
+  const int before = b->state;
+  const bool high = digitalRead(dsmPin) == HIGH;
+  const int action = DsmBindStep(b, millis(), high, s->frames);
+
+  if (action == DSM_BIND_FIRE) {
+    pinMode(dsmPin, OUTPUT);
+    digitalWrite(dsmPin, HIGH);
+    for (int i = 0; i < b->pulses; ++i) {
+      digitalWrite(dsmPin, LOW);
+      delayMicroseconds(120);
+      digitalWrite(dsmPin, HIGH);
+      delayMicroseconds(120);
+    }
+    pinMode(dsmPin, INPUT);
+    b->uart_off = false;
+    DsmBegin(dsmPin);
+    Serial.printf("[dsm] power-up seen; %d pulses sent once; listening\n", b->pulses);
+  } else if (b->state == DSM_BIND_FAILED && before != DSM_BIND_FAILED) {
+    if (b->uart_off) {
+      b->uart_off = false;
+      DsmBegin(dsmPin);
+      Serial.println("[dsm] bind timed out before the power cycle; UART listening again");
+    } else {
+      Serial.println("[dsm] bind: no frames in 30 s");
+    }
+  } else if (b->state == DSM_BIND_CANCELLED && b->uart_off) {
+    b->uart_off = false;
+    DsmBegin(dsmPin);
+    Serial.println("[dsm] bind cancelled; UART listening again");
+  } else if (b->state == DSM_BIND_DONE && before != DSM_BIND_DONE) {
+    Serial.printf("[dsm] bind complete: %u frames, %s\n", (unsigned)b->frames_end,
+                  DsmBindName(b->pulses));
+  }
+  return b->state != before;
+}
+
+void DsmBindAbort(dsm_bind* b) {
+  DsmBindCancel(b, millis());
+  if (b->uart_off) {
+    b->uart_off = false;
+    DsmBegin(dsmPin);
+    Serial.println("[dsm] bind cancelled; UART listening again");
+  }
+}

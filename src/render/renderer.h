@@ -90,6 +90,10 @@ class Renderer {
     const uint16_t* palette;
     int az, el;  // azimuth and elevation bins
     float elTop, elBottom;
+    // Rotation of the photograph against the world frame (PicaSim's
+    // Skybox::SetOffset, radians): world azimuth th samples table azimuth
+    // th + azOffset.
+    float azOffset;
   };
   void SetPhotofield(const PhotoFieldData* pf) { photo_ = pf; }
   void SetGroundBackdrop(uint16_t colour) {

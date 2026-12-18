@@ -9,7 +9,10 @@
 #include <math.h>
 #include <stdio.h>
 
+#include <algorithm>
+
 #include "../src/content.h"
+#include "../src/data/ds_heightmap.h"
 #include "../src/data/ds_panorama.h"
 #include "../src/data/glider_data.h"
 #include "../src/sim/flight.h"
@@ -28,7 +31,7 @@ static void Check(const char* name, bool ok, const char* detail) {
 struct FlightResult {
   bool crashed;
   float seconds;
-  float speed;
+  float speed;     // airspeed, m/s
   float maxYawRate;
   bool finite;
 };
@@ -41,10 +44,12 @@ static FlightResult Fly(int plane, int scenery) {
   world.turbulence = 0.3f;
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
-  world.wind = uphill * 6.0f;
+  world.wind = terrain.WindDirection() * 6.0f;
   const Vec3 p(site.x, site.y, site.z + terrain.Style().launchAgl);
-  const Vec3 contour(-uphill.y, uphill.x, 0);
-  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+  // The launch the game actually performs (main.cpp launch()): PicaSim
+  // Aeroplane::LaunchNormal throws into the wind, i.e. along -WindDirection.
+  const Vec3 heading(-world.wind.x, -world.wind.y, 0);
+  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(heading.y, heading.x));
 
   Glider glider;
   glider.Init(PlaneDef(plane), p, rot);
@@ -69,7 +74,10 @@ static FlightResult Fly(int plane, int scenery) {
     }
   }
   const RigidBody& b = glider.Body();
-  r.speed = glider.Speed();
+  // Airspeed, not groundspeed: the launch is now into the wind, so flying up the
+  // valley the ground speed is the airspeed minus 6 m/s and would read as a
+  // stall. What C1 must catch is a stalled or runaway MODEL, so measure the air.
+  r.speed = (b.vel - world.WindAt(b.pos)).Length();
   r.finite = isfinite(b.pos.x) && isfinite(b.pos.y) && isfinite(b.pos.z) &&
              isfinite(b.vel.x) && isfinite(b.vel.y) && isfinite(b.vel.z) &&
              isfinite(b.angVel.x) && isfinite(b.angVel.y) && isfinite(b.angVel.z);
@@ -94,7 +102,7 @@ int main() {
                                : (!r.crashed && r.speed >= 6.0f && r.speed <= 40.0f);
       if (!ok) {
         allFly = false;
-        printf("  %-7s on %-7s %s at %.1f s, speed %.1f\n", PlaneInfo(p).name,
+        printf("  %-7s on %-7s %s at %.1f s, airspeed %.1f\n", PlaneInfo(p).name,
                Terrain::StyleAt(s).name, r.crashed ? "landed" : "crashed", r.seconds, r.speed);
       }
       if (!r.finite) allFinite = false;
@@ -270,6 +278,205 @@ int main() {
           locked >= 1 && allPhoto && !ViewLockedForScenery(0), buf);
   }
 
+  // C13: the heightfield photofield stands where the photograph was taken. The
+  // eye must be PicaSim's cameraPos height (the photo is a sphere around that
+  // point), the ground must be a real slope there, and off the heightfield the
+  // site must fall back to the plain instead of ending in a cliff.
+  {
+    Terrain t;
+    int photo = -1;
+    for (int s = 0; s != Terrain::kStyleCount; ++s)
+      if (Terrain::StyleAt(s).photoHeightfield) photo = s;
+    bool ok = photo >= 0;
+    char detail[160] = "no heightfield scenery";
+    if (ok) {
+      t.SetStyle(photo);
+      const Vec3 cam = t.PhotoCamera();
+      const float ground = t.Height(cam.x, cam.y);
+      Vec3 site, uphill;
+      t.LaunchSite(&site, &uphill);
+      // Panorama.xml puts the camera 2 m above the ground. The table is one
+      // sample per 20 m, so the bilinear read can be a little low - what has to
+      // hold is that the pilot really stands on this slope, not above it.
+      const bool eyeOk = (cam.z - ground) > 0.5f && (cam.z - ground) < 8.0f;
+      const bool siteOk = fabsf(site.x - cam.x) < 0.01f && fabsf(site.y - cam.y) < 0.01f &&
+                          fabsf(site.z - cam.z) < 0.01f;
+      // The panorama's peaks are over 100 m; the plain is at 0.
+      bool peak = false;
+      for (int i = 0; i != 254 && !peak; ++i) {
+        const float th = i * 6.2831853f / 256.0f;
+        for (float r = 60.0f; r < 1200.0f; r *= 1.3f)
+          if (t.Height(cam.x + cosf(th) * r, cam.y + sinf(th) * r) > 100.0f) peak = true;
+      }
+      const float off = t.Height(cam.x + 2000.0f, cam.y);
+      const bool plain = off == 0.0f;
+      ok = eyeOk && siteOk && peak && plain;
+      snprintf(detail, sizeof detail, "ground %.1f m below the eye %.1f, peak %s, off-map %.1f",
+               cam.z - ground, cam.z, peak ? "yes" : "NO", off);
+    }
+    Check("C13 heightfield photofield is the photo's camera point", ok, detail);
+  }
+
+  // C14: the photograph and the heightfield share one azimuth frame. Bake both
+  // skylines - the elevation of the sky/terrain boundary per azimuth - then
+  // slide the photo against the heightfield over every candidate rotation. The
+  // winner must be the rotation the scenery declares (PicaSim's
+  // Skybox::SetOffset for TYPE_PANORAMA). With this wrong the glider crashes on
+  // a silhouette the player cannot see, and the depth mesh would hide it behind
+  // the wrong hill.
+  {
+    Terrain t;
+    int photo = -1;
+    for (int s = 0; s != Terrain::kStyleCount; ++s)
+      if (Terrain::StyleAt(s).photoHeightfield) photo = s;
+    bool ok = false;
+    char detail[200] = "no heightfield scenery";
+    if (photo >= 0) {
+      t.SetStyle(photo);
+      const Vec3 cam = t.PhotoCamera();
+      const int W = pica_ds_photo::kPanW, H = pica_ds_photo::kPanH;
+      static float photoEl[pica_ds_photo::kPanW];
+      static float demEl[pica_ds_photo::kPanW];
+      static uint8_t photoCol[pica_ds_photo::kPanW];
+      static uint8_t demCol[pica_ds_photo::kPanW];
+      static float medBuf[pica_ds_photo::kPanW];
+
+      // Photo skyline: the first row where the pixel reads as terrain for ten
+      // rows in a row. Terrain is olive or brown (blue well under green) or
+      // dark; sky is blue-dominant or bright cloud, so glare and cloud can't
+      // pull the boundary down.
+      for (int a = 0; a != W; ++a) {
+        int row = H, run = 0;
+        for (int e = 0; e != H; ++e) {
+          const uint16_t c = pica_ds_photo::kPalette[pica_ds_photo::kCells[e][a]];
+          const int r = ((c >> 11) & 31) * 255 / 31;
+          const int g = ((c >> 5) & 63) * 255 / 63;
+          const int b = (c & 31) * 255 / 31;
+          const bool terrain = (b < g - 6 && b < 200) || (r + g + b) < 225;
+          run = terrain ? run + 1 : 0;
+          if (run == 10) {
+            row = e - 9;
+            break;
+          }
+        }
+        photoCol[a] = row < H;
+        photoEl[a] = 1.5707963f - 3.14159265f * ((float)row + 0.5f) / (float)H;
+      }
+
+      // Heightfield skyline from the camera: the highest terrain elevation
+      // along each ray. Rays that run off the table see no terrain.
+      for (int a = 0; a != W; ++a) {
+        const float th = -3.14159265f + ((float)a + 0.5f) * 6.2831853f / (float)W;
+        const float c = cosf(th), sn = sinf(th);
+        float e = -1.6f;
+        bool any = false;
+        for (float r = 8.0f; r < 1400.0f; r *= 1.12f) {
+          const float x = cam.x + c * r, y = cam.y + sn * r;
+          const float f = (x - pica_ds_height::kOrigin) / pica_ds_height::kDx;
+          const float g = (y - pica_ds_height::kOrigin) / pica_ds_height::kDx;
+          if (!(f >= 0.0f && g >= 0.0f && f <= (float)(pica_ds_height::kSize - 1) &&
+                g <= (float)(pica_ds_height::kSize - 1)))
+            continue;
+          any = true;
+          const float el = atan2f(t.Height(x, y) - cam.z, r);
+          if (el > e) e = el;
+        }
+        demCol[a] = any;
+        demEl[a] = e;
+      }
+
+      // Slide the photo against the heightfield. Photo column a holds the
+      // landmark at world azimuth (table azimuth - candidate), so it must match
+      // demEl[a - candidate]. Score is the median absolute elevation error, so
+      // one bad column cannot decide it.
+      int bestDeg = 0, bestN = 0;
+      float bestErr = 9.9f, declaredErr = 9.9f;
+      const int step = 5;
+      for (int deg = -180; deg < 180; deg += step) {
+        const int sh = (int)lroundf((float)deg / (360.0f / (float)W));
+        int n = 0;
+        for (int a = 0; a != W; ++a) {
+          int b = a - sh;
+          while (b < 0) b += W;
+          while (b >= W) b -= W;
+          if (!photoCol[a] || !demCol[b]) continue;
+          medBuf[n++] = fabsf(photoEl[a] - demEl[b]);
+        }
+        if (n < W / 2) continue;
+        std::sort(medBuf, medBuf + n);
+        const float med = medBuf[n / 2];
+        if (med < bestErr) {
+          bestErr = med;
+          bestDeg = deg;
+          bestN = n;
+        }
+        if (deg == (int)lroundf(Terrain::StyleAt(photo).photoAzOffset * 57.2958f))
+          declaredErr = med;
+      }
+      const float declared = Terrain::StyleAt(photo).photoAzOffset * 57.2958f;
+      ok = bestN > 0 && fabsf((float)bestDeg - declared) <= 15.0f &&
+           declaredErr < 9.9f && declaredErr <= bestErr * 1.3f;
+      snprintf(detail, sizeof detail,
+               "best rotation %+d deg (%.2f), declared %.1f (%.2f) deg", bestDeg,
+               bestErr * 57.2958f, declared, declaredErr * 57.2958f);
+    }
+    Check("C14 photo and heightfield share an azimuth frame", ok, detail);
+  }
+
+  // C15: the heightfield is what the glider crashes into. Aim at the up-slope
+  // (the side the wind comes over) and let it fly: the crash must happen on the
+// photograph's surface, metres up the hill, not on the flat plane at z = 0
+// that the photographic site used to be. This is the failure the pilot sees
+// as "the hill has no collision".
+{
+  Terrain t;
+  int photo = -1;
+  for (int s = 0; s != Terrain::kStyleCount; ++s)
+    if (Terrain::StyleAt(s).photoHeightfield) photo = s;
+  bool ok = false;
+  char detail[200] = "no heightfield scenery";
+  if (photo >= 0) {
+    t.SetStyle(photo);
+    Vec3 site, uphill;
+    t.LaunchSite(&site, &uphill);
+    World w;
+    w.terrain = &t;
+    w.turbulence = 0.0f;
+    w.wind = uphill * 6.0f;
+    // Into the hill: the wind's own direction climbs the face.
+    const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(uphill.y, uphill.x));
+    const Vec3 start(site.x, site.y, site.z + t.Style().launchAgl);
+    Glider g;
+    g.Init(PlaneDef(0), start, rot);
+    float ch[10] = {0};
+    g.SetControls(ch);
+    g.Relaunch(start, rot, 12.0f);
+    bool crashed = false;
+    float seconds = 0.0f;
+    for (int i = 1; i <= 200 * 15 && !crashed; ++i) {
+      g.Update(1.0f / 200.0f, w);
+      crashed = g.Crashed();
+      seconds = i * 0.005f;
+    }
+    const Vec3 p = g.Body().pos;
+    const float ground = t.Height(p.x, p.y);
+    const float dx = p.x - site.x, dy = p.y - site.y;
+    // The CG can sit a little high: the crash test also checks the wing tips
+    // 0.8 m out, and on a 20 degree face the uphill tip touches first. The
+    // model is released at the pilot's eye on the ground (launchAgl 0), so the
+    // face is met within a few metres: 0.2 s aloft and 5 m out say it actually
+    // flew at the slope rather than starting in it; `ground > 50` is the real
+    // claim: it stopped 50+ m up the hill, which the old flat plane at z = 0
+    // could never do.
+    ok = crashed && fabsf(p.z - ground) < 2.0f && p.z > ground - 0.5f &&
+         ground > 50.0f && seconds > 0.2f && (dx * dx + dy * dy) > 5.0f * 5.0f;
+    snprintf(detail, sizeof detail,
+             "%s at %.1f s, %.0f m out, z %.1f vs ground %.1f", crashed ? "hit" : "flew on",
+             seconds, sqrtf(dx * dx + dy * dy), p.z, ground);
+  }
+  Check("C15 the hillside is what the glider hits", ok, detail);
+  }
+
   // C2: variants differ where it matters.'
   const GliderDef& base = PlaneDef(0);
   const GliderDef& ridge = PlaneDef(1);
@@ -293,9 +500,18 @@ int main() {
     float gx, gy;
     t.Gradient(site.x, site.y, &gx, &gy);
     const float slope = atan2f(sqrtf(gx * gx + gy * gy), 1.0f) * 57.2958f;
-    // A photofield site is meant to be flat: its lift comes from thermals.
+    // A flat photofield site is meant to be flat: its lift comes from thermals.
     if (Terrain::StyleAt(s).flatGround) {
       if (site.z > 1.0f || slope > 1.0f) steep = false;
+      continue;
+    }
+    // The heightfield photofield launches from the photograph's own camera
+    // point on a real 22 degree face, not from an analytic ridge: it has to be
+    // high up and tilted, but it is not the same Gaussian shape.
+    if (Terrain::StyleAt(s).photoHeightfield) {
+      if (site.z < 60.0f || slope < 12.0f || slope > 45.0f) steep = false;
+      printf("  %-7s launch %.1f m high, slope %.1f deg (heightfield)\n",
+             Terrain::StyleAt(s).name, site.z, slope);
       continue;
     }
     if (site.z < 20.0f || slope < 25.0f) steep = false;

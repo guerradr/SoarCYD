@@ -648,11 +648,16 @@ void Renderer::Flush() {
   const float yaw = atan2f(cam_.forward.y, cam_.forward.x);
   if (photo_ && photo_->cell) {
     // Azimuth band per column, once for the frame. Baked photographs run at
-    // 512 columns, so the index is 16-bit.
+    // 512 columns, so the index is 16-bit. The angle is the exact projection
+    // angle, atan((x - centre) / focal), not a linear fraction of the field of
+    // view: at the pilot's 50-70 degree lens the linear version put the edges
+    // several degrees off, which is exactly what made the image feel wrong as
+    // the model flew across the view.
     const int azBins = photo_->az;
+    const float cx = 0.5f * (float)w_;
+    const float azBase = yaw + (photo_->azOffset != 0.0f ? photo_->azOffset : 0.0f);
     for (int x = 0; x != w_; ++x) {
-      const float dth = ((float)x + 0.5f - w_ * 0.5f) / (float)w_ * fovX;
-      float th = yaw + dth;
+      float th = azBase + atanf(((float)x + 0.5f - cx) / focal);
       while (th > 3.14159265f) th -= 6.2831853f;
       while (th < -3.14159265f) th += 6.2831853f;
       int a = (int)((th + 3.14159265f) / 6.2831853f * (float)azBins);
@@ -697,7 +702,11 @@ void Renderer::Flush() {
         // elevation row is fixed for the row, so only the column is looked up.
         // The panorama is the whole backdrop: past the top or bottom row the
         // edge row is extended to the zenith or the nadir.
-        const float el = pitch + (h_ * 0.5f - ((float)y + 0.5f)) / focal;
+        // Exact elevation for the row: atan, not a linear fraction of the
+        // field of view (the linear form was up to four degrees out at the
+        // edge of the pilot lens). One atanf per row is nothing next to the
+        // 320 palette lookups that follow.
+        const float el = pitch + atanf((0.5f * (float)h_ - ((float)y + 0.5f)) / focal);
         int eb = (int)((photo_->elTop - el) / (photo_->elTop - photo_->elBottom) *
                        (float)photo_->el);
         if (eb < 0) eb = 0;

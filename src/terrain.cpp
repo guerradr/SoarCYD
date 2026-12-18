@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "data/ds_heightmap.h"
 #include "render/renderer.h"
 
 namespace {
@@ -17,8 +18,10 @@ const Vec3 kLight = Vec3(0.5f, -0.3f, 0.8f).Normalised();
 // Where the sun is DRAWN. The chase camera looks 15 degrees down through a 51
 // degree lens, so the top of the screen is only ~11 degrees above the horizon:
 // a physically high sun would never be on screen. This is a low morning sun,
-// offset from the shading light (kLight) so it stays in frame at launch.
-const Vec3 kSunDir = Vec3(0.17235f, 0.97747f, 0.12187f);  // azimuth 80, elevation 7
+// offset from the shading light (kLight) so it stays in frame at launch. The
+// analytic sites throw into the wind, which is +x (azimuth 0), so the sun sits
+// 10 degrees to the right of that throw.
+const Vec3 kSunDir = Vec3(0.97747f, 0.17235f, 0.12187f);  // azimuth 10, elevation 7
 
 // The mesh: big smooth facets over the hill, nothing near the pixel scale.
 const int kMeshSide = 13;
@@ -78,13 +81,19 @@ static const TerrainStyle kStyles[6] = {
 
     // PicaSim's MountainsDynamicSoaring panorama as a true photofield: the
     // backdrop is the photographic cubemap (src/data/ds_panorama.h), the ground
-    // is flat, and flight is from the pilot's eye only - the photo was taken
-    // from one point, so any other camera shows it from the wrong place.
-    {"MtnPhoto", 0.0f, 75.0f, 350.0f, 40.0f, 25.0f,
+    // is PicaSim's own panorama heightfield (src/data/ds_heightmap.h) - the
+    // photograph's valley, which is also what the glider collides with - and
+    // Flight is from the pilot's eye only: the photo was taken from one point.
+    // The photo is rotated -90 degrees against the heightfield (Skybox::SetOffset
+    // in PicaSim, confirmed by tools/photo_align.py).
+    // launchAgl 0: PicaSim puts the aeroplane at the observer camera position,
+    // which on this site is the pilot eye on the ground.  Releasing it 8 m
+    // higher made the fixed eye stare up at the sky while the lens tracked it.
+    {"MtnPhoto", 0.0f, 75.0f, 350.0f, 40.0f, 0.0f,
      RGB565(96, 132, 76), RGB565(88, 122, 70), RGB565(30, 56, 30),
      RGB565(88, 122, 70), 1.01f,
-     RGB565(84, 132, 196), RGB565(186, 208, 232), RGB565(160, 176, 168), 3, true, false,
-     true},
+     RGB565(84, 132, 196), RGB565(186, 208, 232), RGB565(160, 176, 168), 3, false, false,
+     true, true, -45.0f, -1.5707963f},
 };
 
 static const TreeSet kTreeSets[6] = {
@@ -105,6 +114,31 @@ inline void RidgeGradient(const TerrainStyle& s, float x, float y, float* gx, fl
   const float h = RidgeHeight(s, x, y);
   *gx = h * (-2.0f * x / (s.scaleX * s.scaleX));
   *gy = h * (-2.0f * y / (s.scaleY * s.scaleY));
+}
+
+// PicaSim's panorama heightfield (SystemData/Panoramas/Mountains), baked to one
+// sample per 20 m by tools/bake_heightfield.py. PicaSim clamps terrain to the
+// scene's plainHeight (0 here), which is what turns the lake bed into water.
+inline float HeightfieldHeight(float x, float y) {
+  using namespace pica_ds_height;
+  const float f = (x - kOrigin) / kDx;
+  const float g = (y - kOrigin) / kDx;
+  // Off the data the ground is the plain. The bake fades the border to zero, so
+  // this continues the surface instead of ending it in a cliff.
+  if (!(f >= 0.0f && g >= 0.0f && f <= (float)(kSize - 1) && g <= (float)(kSize - 1))) {
+    return 0.0f;
+  }
+  const int x0 = (int)f, y0 = (int)g;
+  const int x1 = x0 + 1 < kSize ? x0 + 1 : x0;
+  const int y1 = y0 + 1 < kSize ? y0 + 1 : y0;
+  const float fx = f - (float)x0, fy = g - (float)y0;
+  const float a = (float)kCells[y0 * kSize + x0];
+  const float b = (float)kCells[y0 * kSize + x1];
+  const float c = (float)kCells[y1 * kSize + x0];
+  const float d = (float)kCells[y1 * kSize + x1];
+  const float z = kZOffset + (a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy +
+                              d * fx * fy) / 10.0f;
+  return z > 0.0f ? z : 0.0f;  // plainHeight
 }
 
 inline uint16_t Mix565(uint16_t a, uint16_t b, float t) {
@@ -280,16 +314,50 @@ void Terrain::SetStyle(int index) {
 }
 
 //==============================================================================
-float Terrain::Height(float x, float y) const { return RidgeHeight(Style(), x, y); }
+float Terrain::Height(float x, float y) const {
+  if (Style().photoHeightfield) return HeightfieldHeight(x, y);
+  return RidgeHeight(Style(), x, y);
+}
 
 //==============================================================================
 void Terrain::Gradient(float x, float y, float* gx, float* gy) const {
+  if (Style().photoHeightfield) {
+    // The heightfield has one sample per 20 m: differentiate over the stencil
+    // the slope lift uses, or the local gradient is quantised noise.
+    const float e = LiftStencil();
+    *gx = (HeightfieldHeight(x + e, y) - HeightfieldHeight(x - e, y)) / (2.0f * e);
+    *gy = (HeightfieldHeight(x, y + e) - HeightfieldHeight(x, y - e)) / (2.0f * e);
+    return;
+  }
   RidgeGradient(Style(), x, y, gx, gy);
+}
+
+//==============================================================================
+Vec3 Terrain::PhotoCamera() const {
+  using namespace pica_ds_height;
+  // Panorama.xml cameraPos, moved from heightfield coordinates into the world
+  // (Terrain.cpp: world = heightfield + (xMin, xMin, 0)).
+  return Vec3(650.369f + kOrigin, 2006.53f + kOrigin, 126.249f);
 }
 
 //==============================================================================
 void Terrain::LaunchSite(Vec3* pos, Vec3* uphill) const {
   const TerrainStyle& st = Style();
+  if (st.photoHeightfield) {
+    // The photograph was taken from this point: launch where the pilot stands,
+    // as PicaSim initialises the aeroplane at the observer's camera position.
+    *pos = PhotoCamera();
+    float gx, gy;
+    Gradient(pos->x, pos->y, &gx, &gy);
+    const float len = sqrtf(gx * gx + gy * gy);
+    if (len < 1e-3f) {
+      *uphill = Vec3(1, 0, 0);
+      return;
+    }
+    // The true uphill (the direction the ground rises), as on every site.
+    *uphill = Vec3(gx / len, gy / len, 0.0f);
+    return;
+  }
   // Steepest point of the windward face: x = scale/sqrt(2), on the ridge line.
   const float x = st.scaleX * 0.70710678f;
   pos->x = x;
@@ -308,7 +376,23 @@ void Terrain::LaunchSite(Vec3* pos, Vec3* uphill) const {
     *uphill = Vec3(1, 0, 0);
     return;
   }
-  *uphill = Vec3(-gx / len, -gy / len, 0.0f);
+  *uphill = Vec3(gx / len, gy / len, 0.0f);
+}
+
+//==============================================================================
+Vec3 Terrain::WindDirection() const {
+  const TerrainStyle& st = Style();
+  if (st.windBearingDeg != 0.0f) {
+    // PicaSim Environment::GetWindDirection: the bearing is where the wind
+    // comes from, so the air moves the other way.
+    const float b = st.windBearingDeg * 0.0174533f;
+    return Vec3(-cosf(b), -sinf(b), 0.0f);
+  }
+  // No bearing in the scene: blow the air up the fall line, so the slope the
+  // glider launches over is the one that lifts.
+  Vec3 site, uphill;
+  LaunchSite(&site, &uphill);
+  return uphill;
 }
 
 //==============================================================================
@@ -321,12 +405,14 @@ void Terrain::Render(Renderer& r, const Camera& cam, uint16_t fogColour,
   static int16_t idx[kMeshSide * kMeshSide];
   const float x0 = -0.5f * (kMeshSide - 1) * st.meshStep;
   const float y0 = x0;
-  // A photofield site is dead flat: the mesh would be one colour and its only
-  // shading would be the distance fog, which across 40 m cells shows as
-  // triangle facets. The backdrop's ground gradient paints the same surface
-  // smoothly and for free, so the mesh is skipped there and only the trees (the
-  // height and speed reference) are drawn.
-  const int side = st.flatGround ? 0 : kMeshSide;
+  // A photofield site is dead flat analytically: the mesh would be one colour
+  // and its only shading would be the distance fog, which across 40 m cells
+  // shows as triangle facets. The backdrop's ground gradient paints the same
+  // surface smoothly and for free, so the mesh is skipped there and only the
+  // trees (the height and speed reference) are drawn. A heightfield photofield
+  // is not flat, but its surface comes from the photograph; the depth-only
+  // occluder for it is a separate pass (see the photofield plan), not this mesh.
+  const int side = (st.flatGround || st.photoHeightfield) ? 0 : kMeshSide;
   for (int j = 0; j != side; ++j) {
     for (int i = 0; i != side; ++i) {
       idx[j * kMeshSide + i] = (int16_t)AddHillVertex(

@@ -17,6 +17,7 @@ const uint8_t kDumpMagic[4] = {0xDE, 0xAD, 0xBE, 0xEF};
 }  // namespace
 
 void RequestFrameDump() { requested = true; }
+bool FrameDumpPending() { return requested; }
 
 class TftBandDisplay : public BandDisplay {
  public:

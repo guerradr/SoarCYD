@@ -13,6 +13,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "dsm_bind.h"
+
 #define DSM_MAX_CHANNELS 12 /* Spektrum channel IDs 0..11; 12..15 are unused */
 #define DSM_BAUD 115200
 
@@ -37,5 +39,13 @@ void DsmBegin(int pin);
 bool DsmPoll(dsm_state* s);
 /* Dump raw UART bytes as hex for diagnosing an unrecognised stream. */
 void DsmDumpRaw(int ms);
+
+/* Bind wizard, hardware side.  DsmBindBegin detaches the UART and pulls the
+ * data line down; DsmBindService must then be called often (about every 1 ms
+ * while the line is watched) and never blocks for more than the pulse group
+ * itself, about 2 ms.  DsmBindAbort cancels and always restores the UART. */
+void DsmBindBegin(dsm_bind* b, int pulses);
+bool DsmBindService(dsm_bind* b, dsm_state* s);
+void DsmBindAbort(dsm_bind* b);
 
 #endif

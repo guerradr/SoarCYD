@@ -50,9 +50,9 @@ struct ThermalField {
         // The dynamic-soaring mountain has no thermals: its lift is the ridge
         // and the shear, and a thermal here would only muddle a DS lap.
         {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}},
-        // The photofield: flat ground, so thermals are its only lift; they sit
-        // around the pilot as on the flat field.
-        {{55.0f, -45.0f}, {85.0f, 35.0f}, {-65.0f, 55.0f}, {25.0f, 110.0f}},
+        // The photofield is PicaSim's dynamic-soaring panorama: its lift is the
+        // ridge and the shear, exactly as on the 3D DS site, so no thermals.
+        {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}},
     };
     static const float kRadius[6] = {46.0f, 38.0f, 56.0f, 42.0f, 40.0f, 44.0f};
     // Cores are deliberately gentler than the air can be. Measured sweep
@@ -60,9 +60,9 @@ struct ThermalField {
     // 2.5 m/s balloons, stalls and crashes within 2.5 s, and with the slope's
     // lift around it too it is worse. Wide and soft is both realistic for a big
     // thermal and something a player can actually fly into.
-    static const float kCore[6] = {2.4f, 2.8f, 2.0f, 2.6f, 0.0f, 2.5f};
-    static const float kTop[6] = {320.0f, 420.0f, 260.0f, 380.0f, 1.0f, 400.0f};
-    static const int kCount[6] = {kMax, kMax, kMax, kMax, 0, kMax};
+    static const float kCore[6] = {2.4f, 2.8f, 2.0f, 2.6f, 0.0f, 0.0f};
+    static const float kTop[6] = {320.0f, 420.0f, 260.0f, 380.0f, 1.0f, 1.0f};
+    static const int kCount[6] = {kMax, kMax, kMax, kMax, 0, 0};
     const int s = scene < 0 ? 0 : (scene > 5 ? 5 : scene);
     count = kCount[s];
     for (int i = 0; i != kMax; ++i) {

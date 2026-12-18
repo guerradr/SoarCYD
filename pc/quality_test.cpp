@@ -46,10 +46,12 @@ static Result Fly(int plane, int site, float aileron, float elevator, bool withT
   world.turbulence = 0.0f;
   Vec3 sitePos, uphill;
   terrain.LaunchSite(&sitePos, &uphill);
-  world.wind = uphill * 6.0f;
+  (void)uphill;
+  world.wind = withTerrain ? terrain.WindDirection() * 6.0f : Vec3(0, 0, 0);
   const Vec3 p(sitePos.x, sitePos.y, sitePos.z + startAgl);
-  const Vec3 contour(-uphill.y, uphill.x, 0);
-  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+  // The game's launch (main.cpp): into the wind, per PicaSim LaunchNormal.
+  const Vec3 heading(-world.wind.x, -world.wind.y, 0);
+  const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(heading.y, heading.x));
 
   Glider g;
   g.Init(PlaneDef(plane), p, rot);
@@ -99,7 +101,7 @@ static Result Fly(int plane, int site, float aileron, float elevator, bool withT
     if (i == 0) lastBank = bank;
     if (i == 0) lastHeading = atan2f(nose.y, nose.x);
     if (i > 200) {  // skip the throw transient
-      vSum += g.Speed();
+      vSum += (g.Body().vel - world.WindAt(g.Body().pos)).Length();
       vzSum += g.Body().vel.z;
       bankSum += bank;
       const float rate = fabsf(bank - lastBank) / dt * 57.2958f;
@@ -141,8 +143,12 @@ int main() {
         // A flat photofield site has no ridge: hands-off it simply lands, which
         // is correct (content_test C8 covers its thermals). A dynamic-soaring
         // site is flown, not trimmed: the shear and the lee are there to be
-        // worked, and a model left alone spirals into the hillside.
-        if (Terrain::StyleAt(s).flatGround || Terrain::StyleAt(s).dynamicSoaring) continue;
+        // worked, and a model left alone spirals into the hillside - and the
+        // photographic valley is that same site in a photograph, so hands-off
+        // trim is not what it is for.
+        if (Terrain::StyleAt(s).flatGround || Terrain::StyleAt(s).dynamicSoaring ||
+            Terrain::StyleAt(s).photoHeightfield)
+          continue;
         const Result g = Fly(p, s, 0.0f, 0.0f, true, nullptr, 20.0f);
         if (g.crashed || g.speed < 6.0f || g.speed > 40.0f || g.bankMean > 1.05f) ok = false;
         minSpeed = fminf(minSpeed, g.speed);
@@ -165,7 +171,9 @@ int main() {
     float minSpeed = 1e9f, maxSpeed = 0.0f;
     for (int p = 0; p != PlaneCount(); ++p) {
       for (int s = 0; s != Terrain::kStyleCount; ++s) {
-        if (Terrain::StyleAt(s).flatGround || Terrain::StyleAt(s).dynamicSoaring) continue;
+        if (Terrain::StyleAt(s).flatGround || Terrain::StyleAt(s).dynamicSoaring ||
+            Terrain::StyleAt(s).photoHeightfield)
+          continue;
         const Result g = Fly(p, s, 0.0f, 0.0f, true, nullptr, 20.0f, false, false, 1.0f / 100.0f);
         if (g.crashed || g.speed < 6.0f || g.speed > 30.0f) {
           ok = false;
@@ -187,10 +195,10 @@ int main() {
     float minRoll = 1e9f, maxRoll = 0.0f, minSpeed = 1e9f, minTurn = 1e9f;
     for (int p = 0; p != PlaneCount(); ++p) {
       // Aileron with the pilot holding the nose up: how a turn is actually flown.
-      // Started higher than the other checks: a 5 m 9 kg sailplane has a ~22 m
-      // turn radius, so from the launch height a held turn sweeps into the
-      // slope, which is a terrain limit and not a handling fault.
-      const Result g = Fly(p, 0, 0.35f, 0.05f, true, nullptr, 6.0f, true, false,
+      // Flown in still air with no terrain: a held turn is a handling property,
+      // and over the ridge the model is blown back onto the hill inside the
+      // window - a terrain limit, not a handling fault.
+      const Result g = Fly(p, 0, 0.35f, 0.05f, false, nullptr, 6.0f, true, false,
                            1.0f / 200.0f, 70.0f);
       minRoll = fminf(minRoll, g.rollRate);
       maxRoll = fmaxf(maxRoll, g.rollRate);
@@ -219,17 +227,14 @@ int main() {
       bool crashed;
     };
     auto Tap = [](float channel, float seconds) {
-      Terrain terrain;
-      terrain.SetStyle(0);
+      // Still air and no terrain: elevator authority is a property of the
+      // model. Measured over a slope it changes with whichever way the wind
+      // happens to blow across it, and that is not what this gate is about.
       World world;
-      world.terrain = &terrain;
+      world.terrain = nullptr;
       world.turbulence = 0.0f;
-      Vec3 sitePos, uphill;
-      terrain.LaunchSite(&sitePos, &uphill);
-      world.wind = uphill * 6.0f;
-      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + terrain.Style().launchAgl);
-      const Vec3 contour(-uphill.y, uphill.x, 0);
-      const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+      const Vec3 p(0, 0, 300);
+      const Mat3 rot = Mat3();
       Glider g;
       g.Init(PlaneDef(0), p, rot);
       g.SetYawDamper(1.0f);
@@ -249,9 +254,10 @@ int main() {
     };
     const Step up = Tap(StickElevator(0.5f), 1.0f);
     const Step down = Tap(StickElevator(-0.5f), 1.0f);
-    // Direction and useful authority, not symmetry: the cambered section really
-    // does pitch up more readily than down (measured 1.5-1.7x), which is normal
-    // for a glider wing. A ratio outside 0.4-2.0 would mean something is broken.
+    // Direction and useful authority, not symmetry: the cambered section pitches
+    // down a little more readily than up in clean air (measured 0.8-0.9x), which
+    // is normal for a glider wing with a big elevator. A ratio outside 0.4-2.0
+    // would mean something is broken.
     const float ratio = fabsf(up.dPitch) / fmaxf(fabsf(down.dPitch), 1e-3f);
     const bool effective = up.dPitch > 15.0f && down.dPitch < -8.0f && up.dPitch < 110.0f &&
                            down.dPitch > -90.0f;
@@ -272,17 +278,14 @@ int main() {
       bool crashed;
     };
     auto Step2 = [](float channel) {
-      Terrain terrain;
-      terrain.SetStyle(0);
+      // Still air and no terrain: elevator authority is a property of the
+      // model. Measured over a slope it changes with whichever way the wind
+      // happens to blow across it, and that is not what this gate is about.
       World world;
-      world.terrain = &terrain;
+      world.terrain = nullptr;
       world.turbulence = 0.0f;
-      Vec3 sitePos, uphill;
-      terrain.LaunchSite(&sitePos, &uphill);
-      world.wind = uphill * 6.0f;
-      const Vec3 p(sitePos.x, sitePos.y, sitePos.z + terrain.Style().launchAgl);
-      const Vec3 contour(-uphill.y, uphill.x, 0);
-      const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(contour.y, contour.x));
+      const Vec3 p(0, 0, 300);
+      const Mat3 rot = Mat3();
       Glider g;
       g.Init(PlaneDef(0), p, rot);
       g.SetYawDamper(1.0f);
@@ -324,8 +327,10 @@ int main() {
     ThermalField f;
     f.Build(0);
     f.count = 1;
-    f.list[0].x = sitePos.x + contour.x * 60.0f;
-    f.list[0].y = sitePos.y + contour.y * 60.0f;
+    const Vec3 windDir = terrain.WindDirection();
+    const Vec3 heading(-windDir.x, -windDir.y, 0);
+    f.list[0].x = sitePos.x + heading.x * 60.0f;
+    f.list[0].y = sitePos.y + heading.y * 60.0f;
     const Result warm = Fly(0, 0, 0.0f, 0.0f, true, &f, 12.0f);
     const Result cold = Fly(0, 0, 0.0f, 0.0f, true, nullptr, 12.0f);
     const bool ok = !warm.crashed && warm.vz > cold.vz + 0.5f;

@@ -66,6 +66,21 @@ The S.Bus input is the same proven approach as the StickTime CYD port: the
 ESP32's UART does 100000 baud 8E2 with the line inverted in software, so the
 receiver's signal wire connects directly.
 
+### Binding a DSM2/DSMX satellite
+
+Open the Radio Setup page (SETUP -> RADIO, or serial `A`). Its **BIND** row has
+a protocol segment - tap it to cycle 3 pulses (DSM2 1024 / 22 ms), 5 (DSM2
+2048 / 11 ms) or 9 (DSMX 2048 / 11 ms) - and a BIND button. Tap **BIND**: the
+status line says "unplug the satellite now". Unplug the satellite and plug it
+back in; the board sees the power cycle on GPIO 27, waits 50 ms, sends one pulse
+group, restores the receiver UART and listens. Put the transmitter in bind mode
+during that window. The status line shows `BOUND: N frames` when packets arrive,
+or "no frames - tap BIND to retry" after 30 s. **STOP** (the same button while
+running) or serial `C` cancels at any time; the UART is always restored. Serial
+`B` starts the same wizard with the page's selected protocol. The wizard polls
+every 1 ms while it waits for the power cycle and freezes the last frame, so it
+never blocks the game loop.
+
 ## Controls
 
 - **DSM2/DSMX satellite** (GPIO 27, primary): AETR sticks from the bound TX.

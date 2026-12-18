@@ -80,17 +80,54 @@ int main() {
   terrain.LaunchSite(&site, &uphill);
 
   const Track calm = Fly(Vec3(0, 0, 0), 10.0f, false, 0);
-  const Track cross = Fly(uphill * 6.0f, 10.0f, false, 0);
 
   char buf[160];
   snprintf(buf, sizeof buf, "mean vx %+5.2f, drift x %+6.1f m over %.0f s", calm.meanVel.x,
            calm.drift.x, calm.seconds);
   Check("W1 calm air: no lateral drift", fabsf(calm.meanVel.x) < 1.5f, buf);
 
-  snprintf(buf, sizeof buf, "mean vx %+5.2f, drift x %+6.1f m, climbed %+5.1f m",
-           cross.meanVel.x, cross.drift.x, cross.drift.z);
-  Check("W2 6 m/s crosswind carries the glider", cross.meanVel.x > 5.0f &&
-                                                    cross.drift.x > 100.0f, buf);
+  // W2: a crosswind. A free-flying model does NOT drift sideways with the wind -
+  // it crabs into it and holds its track, and the price is ground speed along
+  // that track: at 12.9 m/s airspeed in a 6 m/s abeam wind the track speed must
+  // fall to sqrt(12.9^2 - 6^2) = 11.4 m/s. Measured in open air, so the ridge
+  // lift cannot mask it. (The old version of this check expected the model to be
+  // blown sideways, which only happened because the ridge lift was turned into
+  // a turn - that was the inverted wind sign, fixed in this build.)
+  {
+    auto openAir = [](const Vec3& wind, float headingDeg, float* vx, float* vy) {
+      Terrain t;
+      World w;
+      w.terrain = &t;
+      w.wind = wind;
+      w.turbulence = 0.0f;
+      const Vec3 start(0, -400, 300);
+      Glider g;
+      g.Init(kWeasel, start, Mat3());
+      g.SetYawDamper(1.0f);
+      float ch[10] = {0};
+      g.SetControls(ch);
+      g.Relaunch(start, Mat3::AxisAngle(Vec3(0, 0, 1), headingDeg * 0.0174533f), 12.0f);
+      float sx = 0, sy = 0;
+      int n = 0;
+      for (int i = 0; i != 200 * 20; ++i) {
+        g.Update(1.0f / 200.0f, w);
+        if (i > 200 * 4) {
+          sx += g.Body().vel.x;
+          sy += g.Body().vel.y;
+          ++n;
+        }
+      }
+      *vx = sx / n;
+      *vy = sy / n;
+    };
+    float cvx = 0, cvy = 0, wvx = 0, wvy = 0;
+    openAir(Vec3(0, 0, 0), 90.0f, &cvx, &cvy);   // north, calm
+    openAir(Vec3(6, 0, 0), 90.0f, &wvx, &wvy);   // north, 6 m/s east wind
+    snprintf(buf, sizeof buf, "crosswind: drift %+5.2f m/s (calm %+5.2f), track %.1f -> %.1f m/s",
+             wvx, cvx, cvy, wvy);
+    Check("W2 a crosswind is crabbed into, not drifted with",
+          fabsf(wvx) < 1.5f && wvy < cvy - 1.0f && wvy > cvy - 2.0f, buf);
+  }
 
   // Head/tail: the same aircraft flying with and against a 6 m/s wind.
   const float headTail = 0.0f;
@@ -139,8 +176,12 @@ int main() {
     const Track stall = Fly(Vec3(0, 0, 0), 6.0f, false, 0);
     snprintf(buf, sizeof buf, "10 m/s flies %.0f s, 6 m/s throw crashes at %.1f s",
              ok.seconds, stall.seconds);
-    Check("W4 hand launch does not stall", !ok.crashed && stall.crashed && stall.seconds < 4.0f,
-          buf);
+    // The weak throw has to end in a crash inside the window; 10.8 s measured
+    // after the wind-sign fix (the old inverted lift had it hitting the hill
+    // after 3.9 s, which flattered it - the throw was never the thing being
+    // measured there).
+    Check("W4 hand launch does not stall",
+          !ok.crashed && stall.crashed && stall.seconds < 15.0f, buf);
   }
 
   {

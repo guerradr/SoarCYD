@@ -37,6 +37,7 @@ static XPT2046_Touchscreen touch(TOUCH_SPI_CS, TOUCH_IRQ);
 
 BandDisplay* CreateTftBandDisplay(TFT_eSPI& tft);
 void RequestFrameDump();
+bool FrameDumpPending();
 
 static Terrain terrain;
 static Renderer renderer;
@@ -89,6 +90,10 @@ static bool photoOff = false;
 static RadioSettings radio;
 static RadioPage radioPage;
 static int radioMapped[4] = {0, 0, 0, 0};  // live channel values for the page
+// The DSM satellite bind wizard: owned here, driven every loop (or every 1 ms
+// while the data line is watched), so the radio page never blocks on a bind.
+static dsm_bind bindWiz;
+static bool bindDirty = false;  // redraw once after a wizard state change
 static ThermalField thermals;
 static FlightScore score;
 
@@ -101,6 +106,8 @@ static void configure_photo(const TerrainStyle& st) {
   photoData.cell = nullptr;
   photoData.palette = nullptr;
   photoData.az = photoData.el = 0;
+  photoData.elTop = photoData.elBottom = 0.0f;
+  photoData.azOffset = st.photoAzOffset;
   if (st.photo == 0) {
     // No panorama on this site: give the memory back. One live panorama at most.
     free(photoBuf);
@@ -175,12 +182,13 @@ static void launch() {
   Vec3 site, uphill;
   terrain.LaunchSite(&site, &uphill);
   const Vec3 p(site.x, site.y, site.z + terrain.Style().launchAgl);
-  // On a sloping site, fly along the slope contour: the wind blows uphill, so
-  // this keeps the glider in the lift band with the slope beside it. On flat
-  // ground there is no lift band, and a pilot throws into the wind - which is
-  // 90 degrees from the contour.
-  const bool flat = terrain.Style().flatGround;
-  const Vec3 heading = flat ? Vec3(-uphill.x, -uphill.y, 0) : Vec3(-uphill.y, uphill.x, 0);
+  // Throw into the wind, exactly as PicaSim does everywhere:
+  // Aeroplane::LaunchNormal takes the launch direction as -GetWindDirection(),
+  // so the model starts with airspeed, not groundspeed. On a photofield this is
+  // also what makes the launch read correctly - the scene's own wind bearing
+  // (Panorama.xml) puts the throw out over the photographed valley.
+  const Vec3 windDir = terrain.WindDirection();
+  const Vec3 heading(-windDir.x, -windDir.y, 0);
   const Mat3 rot = Mat3::AxisAngle(Vec3(0, 0, 1), atan2f(heading.y, heading.x));
   // Measurement: the baked Weasel trims at 12-13 m/s and stalls from a 6 m/s
   // throw (crashed 2.8 s after launch every time), so the hand launch uses
@@ -196,8 +204,13 @@ static void launch() {
   chase.Reset(camera);
 
   // The pilot stands at the launch point, at eye height, looking along the
-  // throw.
-  pilotEye = Vec3(site.x, site.y, terrain.Height(site.x, site.y) + kEyeHeight);
+  // throw. A panorama was taken from one point at one height, so there the eye
+  // IS that point - PicaSim pins its observer the same way (Observer.cpp skips
+  // the eye offset for TYPE_PANORAMA). Anywhere else, the usual 1.65 m above
+  // the ground.
+  const bool pinnedEye = terrain.Style().photoHeightfield;
+  pilotEye = Vec3(site.x, site.y,
+                  pinnedEye ? site.z : terrain.Height(site.x, site.y) + kEyeHeight);
   pilotYaw = atan2f(rot.RowX().y, rot.RowX().x);
   pilotPitch = 0.0f;
 }
@@ -206,10 +219,10 @@ static void launch() {
 static void init_world() {
   world.terrain = &terrain;
   world.turbulence = kTurbulenceLevels[settings.turbulence];
-  // Blow the wind uphill at the launch point so the slope gives lift.
-  Vec3 site, uphill;
-  terrain.LaunchSite(&site, &uphill);
-  world.wind = uphill * kWindSpeeds[settings.wind];
+  // Wind direction: the scene's own bearing if it has one (PicaSim's
+  // Panorama.xml), otherwise up the fall line at the launch point. Either way
+  // the air climbs the face the glider launches over.
+  world.wind = terrain.WindDirection() * kWindSpeeds[settings.wind];
   // Dynamic soaring needs a shear layer and a lee: both are site properties.
   const TerrainStyle& siteStyle = Terrain::StyleAt(settings.scenery);
   world.shearZ = siteStyle.dynamicSoaring ? siteStyle.height : 0.0f;
@@ -397,6 +410,14 @@ static void touch_point(int sx, int sy, bool fresh, bool crashed) {
     if (radioPage.IsOpen()) {
       bool changed = false;
       radioPage.Touch(sx, sy, &radio, radioMapped, &changed);
+      if (radioPage.TakeBindRequest()) {
+        DsmBindBegin(&bindWiz, radioPage.BindPulses());
+        bindDirty = true;
+      }
+      if (radioPage.TakeBindCancel()) {
+        DsmBindAbort(&bindWiz);
+        bindDirty = true;
+      }
       if (changed) {
         save_radio();
         const int a = radioPage.Selected();
@@ -498,8 +519,17 @@ static void update_camera(float dt) {
     // toward "just covers the model", and an aim lowered by a fraction of the
     // model's height so the horizon stays in the frame (see src/cameras.h).
     GroundView gv;
-    const PilotAim aim =
+    PilotAim aim =
         AimPilotCamera(pilotEye, target, GliderRadius(glider), gv, pilotYaw);
+    if (terrain.Style().photoHeightfield) {
+      // A photograph is only correct at the lens it was taken with. PicaSim
+      // draws the panorama as a skybox at the camera's own field of view, so
+      // the ground view keeps that lens here instead of zooming in on the
+      // model: auto-zoom magnifies a blurry 1024-pixel strip and makes the
+      // picture sweep about three times too fast for the aeroplane's movement,
+      // which is exactly what reads as "the photo does not follow the model".
+      aim.fovY = kChaseFov;
+    }
 
     // PicaSim smooths the camera target with mGroundViewLag (0.1 s).
     const float k = LagBlend(gv.lag);
@@ -748,6 +778,7 @@ void setup() {
 
   SbusBegin();
   DsmBegin(PPM_RX_PIN);
+  DsmBindReset(&bindWiz);
 
   pipBuf = (uint16_t*)malloc(sizeof(uint16_t) * PIP_W * PIP_H);
   Serial.printf("[mem] pip buffer %s (%u bytes), heap %u\n", pipBuf ? "ok" : "FAILED",
@@ -777,7 +808,7 @@ void setup() {
 void loop() {
   // Serial commands: D = dump one frame, R = relaunch, T = display self test,
   // W = wireframe, G = per-cell checker debug, M = menu, P = next plane,
-  // 1/2/3 = scenery.
+  // 1/2/3 = scenery, A = radio page, B/C = start/cancel a DSM satellite bind.
   static bool wireDebug = false;
   static bool checkerDebug = false;
   while (Serial.available() > 0) {
@@ -824,6 +855,20 @@ void loop() {
       radioPage.Open();
       lastTouchMs = millis();
     }
+    if (c == 'B') {  // start a bind: the same wizard as the Radio Setup BIND row
+      menu.Close();
+      radioPage.Open();
+      if (!DsmBindActive(&bindWiz)) {
+        DsmBindBegin(&bindWiz, radioPage.BindPulses());
+        bindDirty = true;
+      }
+      lastTouchMs = millis();
+    }
+    if (c == 'C') {  // cancel a running bind
+      if (DsmBindActive(&bindWiz)) DsmBindAbort(&bindWiz);
+      bindDirty = true;
+      lastTouchMs = millis();
+    }
     if (c == 'E') {
       radio.inv[1] ^= 1;  // quick flip of the elevator direction
       save_radio();
@@ -844,6 +889,10 @@ void loop() {
     }
   }
 
+  // The radio page shows the live wizard state, so it points at it every loop
+  // (before read_input, which can hit the panel through touch_point).
+  radioPage.SetBind(&bindWiz);
+
   static uint32_t lastUs = micros();
   static float accum = 0;
   static float fps = 0, fpsAccum = 0;
@@ -862,10 +911,23 @@ void loop() {
   glider.SetControls(channels);
   inputUs += micros() - tIn0;
 
+  // Bind wizard: poll the satellite's data line every 1 ms while it waits for
+  // the power cycle.  A render costs about 40 ms and would push the pulse group
+  // out of the satellite's bind window, so the last frame stays on screen until
+  // the state changes (the panel is static in that phase).
+  if (DsmBindActive(&bindWiz)) {
+    if (DsmBindService(&bindWiz, &dsm)) bindDirty = bindWiz.state != DSM_BIND_SETTLE;
+    if (DsmBindWatchingLine(&bindWiz) && !bindDirty && !FrameDumpPending()) {
+      delay(1);
+      return;
+    }
+  }
+
   // The menu pauses the flight: nothing crashes while a setting is being
   // changed, which matters on a small resistive panel. It closes itself when
   // the finger stops, so the game can never look frozen.
-  if ((menu.IsOpen() || radioPage.IsOpen()) && millis() - lastTouchMs > kMenuIdleMs) {
+  if ((menu.IsOpen() || radioPage.IsOpen()) && !DsmBindActive(&bindWiz) &&
+      millis() - lastTouchMs > kMenuIdleMs) {
     menu.Close();
     radioPage.Close();
     Serial.println("[menu] closed after idle");
@@ -959,6 +1021,7 @@ void loop() {
   }
   const uint32_t tFlush = micros();
   renderer.Flush();
+  bindDirty = false;
   const uint32_t tEnd = micros();
   buildUs += tFlush - tBuild;
   flushUs += tEnd - tFlush;

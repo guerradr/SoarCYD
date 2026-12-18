@@ -765,3 +765,48 @@ Verification
   proximity test. Our port is geometric (CG and wing tips within 0.2 m of the
   ground and speed over 3.5 m/s). Adopting the impact idea (crash on sink rate
   at contact, not on mere proximity) is the next step; it is not in this build.
+
+## v0.36 - photo frame and DSM satellite bind in Radio Setup
+
+Photofield (MtnPhoto) follow-up to v0.34-v0.35:
+
+- The photofield ground is PicaSim's MountainsDynamicSoaring panorama
+  heightfield (129 x 129 at 20 m, `src/data/ds_heightmap.h`): the glider
+  collides with the photographed valley (C13/C14/C15) instead of a flat plane.
+  Slope lift uses a 15 m stencil on the heightfield (`LiftStencil`), the lift
+  sign is `+w . grad h` (air climbs the face the wind runs into), and the fuel
+  is ridge lift plus the dynamic-soaring shear - no thermals on the photofield.
+- `Terrain::WindDirection()` carries the scene's own wind bearing (PicaSim
+  Panorama.xml `windBearing -45` -> air toward azimuth 135); the launch is
+  `-WindDirection`, i.e. azimuth -45 out over the valley. Analytic sites keep
+  deriving the wind from the fall line.
+- The photo backdrop is sampled with the exact `atan` projection angle and
+  the scene's azimuth rotation (`photoAzOffset`, -90 degrees, measured against
+  the heightfield silhouette by `tools/photo_align.py`); the old linear
+  field-of-view fraction was several degrees out at the edge of the pilot lens.
+- The pilot eye is pinned to the panorama camera point (PicaSim skips the eye
+  offset for TYPE_PANORAMA) and the ground view keeps the authored lens
+  (`kChaseFov`) on photofield sites instead of auto-zooming. MtnPhoto's
+  `launchAgl` is 0: releasing the glider 8 m above the pilot eye made the fixed
+  eye stare up at the sky (aim pitch +38.7 deg at 1 s; now +6.7 deg).
+
+DSM satellite bind in the Radio Setup menu (the terminal-only reference is
+the owner's StickTime CYD port):
+
+- `src/host/dsm_bind.h`: the wizard as pure state - wait for unplug (line low),
+  wait for replug (line high), settle 50 ms, fire one pulse group (3 / 5 / 9
+  for DSM2 1024/22 ms, DSM2 2048/11 ms, DSMX 2048/11 ms), listen for frames.
+  No repeating-pulse fallback and no 8 s blocking routine.
+- `src/host/dsm.cpp`: detaches UART1, watches GPIO 27 with a pull-down, sends
+  exactly one 120 us low/high pulse group, then restores the receiver UART on
+  success, failure or cancel. `src/main.cpp` polls every 1 ms while the line is
+  watched and freezes the static panel frame (a render costs ~40 ms and would
+  miss the satellite's bind window); serial `B` starts and `C` cancels.
+- `src/ui/radio_page.*`: BIND/STOP button, protocol segment (3/5/9) and a
+  status line; a stray outside tap does not close a running bind, status text is
+  kept inside the 31-character overlay limit.
+- Checks: `pc/bind_test.cpp` B1-B8 (state transitions, one group at 50 ms,
+  no second group, frames complete, both timeouts, cancel, protocol set) and
+  `pc/radio_test.cpp` R8-R10 (hit zones, cycle, start/stop, outside tap, text
+  length). Verified on the device: Radio Setup page renders the BIND row,
+  `B` enters the waiting state, `C` restores the UART and flight frames.
