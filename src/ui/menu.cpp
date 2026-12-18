@@ -14,6 +14,7 @@ const char* const kExpoNames[3] = {"0 %", "35 %", "60 %"};
 const char* const kViewNames[2] = {"Chase", "Pilot"};
 const char* const kPipNames[2] = {"On", "Off"};
 const char* const kHudNames[2] = {"On", "Off"};
+const char* const kMagNames[2] = {"On", "Off"};
 
 namespace {
 const int kTextScale = 2;  // char cell 12x14
@@ -77,18 +78,21 @@ int Menu::ActivateRow(int row, Settings* s) {
       s->hud = (s->hud + 1) % 2;
       return kMenuHud;
     case 4:
+      s->mag = (s->mag + 1) % 2;
+      return kMenuMag;
+    case 5:
       s->scenery = (s->scenery + 1) % Terrain::kStyleCount;
       return kMenuScenery;
-    case 5:
+    case 6:
       s->wind = (s->wind + 1) % 5;
       return kMenuWind;
-    case 6:
+    case 7:
       s->turbulence = (s->turbulence + 1) % 3;
       return kMenuTurbulence;
-    case 7:
+    case 8:
       s->expo = (s->expo + 1) % 3;
       return kMenuExpo;
-    case 8:
+    case 9:
       return kMenuRadio;  // the page itself, not a setting
     default:
       return kMenuNone;
@@ -166,7 +170,7 @@ int Menu::Release(Settings* s, bool* consumed) {
     if (pendingButton_ == 0) {
       *s = Settings();
       action = kMenuReset | kMenuPlane | kMenuScenery | kMenuWind | kMenuTurbulence |
-               kMenuExpo | kMenuView | kMenuPip | kMenuHud;
+               kMenuExpo | kMenuView | kMenuPip | kMenuHud | kMenuMag;
     } else if (pendingButton_ == 1) {
       open_ = false;
     } else if (pendingRow_ >= 0) {
@@ -202,7 +206,7 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
   }
 
   static const char* const kLabels[kListRows] = {
-      "PLANE", "VIEW", "ATTITUDE", "HUD",   "SCENERY",
+      "PLANE", "VIEW", "ATTITUDE", "HUD",  "MAG",  "SCENERY",
       "WIND",  "TURB", "EXPO",     "RADIO"};
   for (int slot = 0; slot != kVisibleRows; ++slot) {
     const int row = scroll_ + slot;
@@ -235,22 +239,26 @@ void Menu::Draw(Renderer& r, const Settings& s, float bestTime) const {
         RightText(r, y + 3, buf, kValueCol);
         break;
       case 4:
-        ValueText(buf, sizeof buf, '<', Terrain::StyleAt(s.scenery).name);
+        ValueText(buf, sizeof buf, '<', kMagNames[ClampToRange(s.mag, 0, 1)]);
         RightText(r, y + 3, buf, kValueCol);
         break;
       case 5:
-        snprintf(buf, sizeof buf, "%.0f m/s", kWindSpeeds[s.wind]);
+        ValueText(buf, sizeof buf, '<', Terrain::StyleAt(s.scenery).name);
         RightText(r, y + 3, buf, kValueCol);
         break;
       case 6:
-        ValueText(buf, sizeof buf, '<', kTurbulenceNames[s.turbulence]);
+        snprintf(buf, sizeof buf, "%.0f m/s", kWindSpeeds[s.wind]);
         RightText(r, y + 3, buf, kValueCol);
         break;
       case 7:
-        ValueText(buf, sizeof buf, '<', kExpoNames[s.expo]);
+        ValueText(buf, sizeof buf, '<', kTurbulenceNames[s.turbulence]);
         RightText(r, y + 3, buf, kValueCol);
         break;
       case 8:
+        ValueText(buf, sizeof buf, '<', kExpoNames[s.expo]);
+        RightText(r, y + 3, buf, kValueCol);
+        break;
+      case 9:
         RightText(r, y + 3, "setup >", kHintCol);
         break;
       default:

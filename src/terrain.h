@@ -85,6 +85,9 @@ class Terrain {
   Vec3 WindDirection() const;
   // A launch spot on the windward slope, and the uphill direction there.
   void LaunchSite(Vec3* pos, Vec3* uphill) const;
+  // Where the pilot's ground eye stands: on the ridge crest for analytic
+  // slopes, or at the photograph's own camera point for a heightfield photo.
+  Vec3 PilotStand() const;
 
   // Draws the hill mesh (and a few trees) as seen from the camera.
   void Render(Renderer& r, const Camera& cam, uint16_t fogColour,

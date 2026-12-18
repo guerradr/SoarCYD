@@ -19,6 +19,7 @@
 #include "../src/terrain.h"
 #include "../src/photofield.h"
 #include "../src/radio.h"
+#include "../src/render/glider_view.h"
 #include "../src/thermals.h"
 #include "../src/ui/menu.h"
 
@@ -619,6 +620,56 @@ int main() {
             b.Style().skyTop != c.Style().skyTop,
         buf);
 
+  // C3b: the pilot's ground eye stands on the ridge crest for analytic sites;
+  // a heightfield photofield stays pinned to its photograph's camera point.
+  {
+    bool pilotOk = true;
+    for (int s = 0; s != Terrain::kStyleCount; ++s) {
+      Terrain t;
+      t.SetStyle(s);
+      const TerrainStyle& st = t.Style();
+      const Vec3 ps = t.PilotStand();
+      if (st.photoHeightfield) {
+        const Vec3 pc = t.PhotoCamera();
+        if (fabsf(ps.x - pc.x) > 0.01f || fabsf(ps.y - pc.y) > 0.01f ||
+            fabsf(ps.z - pc.z) > 0.01f)
+          pilotOk = false;
+      } else {
+        const float ground = t.Height(0.0f, 0.0f);
+        if (fabsf(ps.x) > 0.01f || fabsf(ps.y) > 0.01f ||
+            fabsf(ps.z - (ground + 1.65f)) > 0.01f)
+          pilotOk = false;
+        if (st.height > 1.0f && ps.z < st.height * 0.98f) pilotOk = false;
+      }
+    }
+    Check("C3b pilot eye on ridge crest (photos pinned)", pilotOk, "");
+  }
+
+  // C3c: the glider shadow footprint is a terrain-following ellipse, not a
+  // flat axis-aligned tile: every sample sits kGliderShadowLift above ground.
+  {
+    Terrain t;
+    t.SetStyle(0);
+    Vec3 pts[kGliderShadowSegments + 1];
+    const Vec3 pos(40.0f, 10.0f, 80.0f);
+    const Vec3 heading(0.6f, 0.8f, 0.0f);
+    const int n = GliderShadowPoints(pos, heading, 1.0f, t, pts, kGliderShadowSegments + 1);
+    bool ok = n == kGliderShadowSegments + 1;
+    float zmin = 1e9f, zmax = -1e9f;
+    for (int i = 0; i < n; ++i) {
+      const float want = t.Height(pts[i].x, pts[i].y) + kGliderShadowLift;
+      if (!isfinite(pts[i].x) || !isfinite(pts[i].y) || !isfinite(pts[i].z) ||
+          fabsf(pts[i].z - want) > 1e-4f)
+        ok = false;
+      if (pts[i].z < zmin) zmin = pts[i].z;
+      if (pts[i].z > zmax) zmax = pts[i].z;
+    }
+    // The ring follows the slope: its heights are not one flat plane.
+    if (zmax - zmin < 0.001f) ok = false;
+    snprintf(buf, sizeof buf, "points %d, z span %.3f m", n, zmax - zmin);
+    Check("C3c glider shadow conforms to the terrain", ok, buf);
+  }
+
   // C5: menu cycles and resets. Row centre y = kRowY + slot*kRowStep +
   // kRowH/2; the list scrolls while the RESET/RESUME footer stays fixed.
   const int rowY = MenuLayout::kRowY, step = MenuLayout::kRowStep;
@@ -641,27 +692,31 @@ int main() {
   const bool pipCycled = (action & kMenuPip) != 0 && s.pip == 1;  // 0 = on, so one tap = off
   action = menu.Touch(150, Row(3), &s, &consumed);  // HUD
   const bool hudCycled = (action & kMenuHud) != 0 && s.hud == 1;
-  menu.Touch(150, Row(4), &s, &consumed);  // SCENERY
-  menu.Touch(150, Row(5), &s, &consumed);  // WIND
-  menu.Touch(150, Row(6), &s, &consumed);  // TURBULENCE
-  menu.Touch(150, Row(7), &s, &consumed);  // EXPO
-  const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
-  // Scroll down one row to reach RADIO at slot 7.
+  action = menu.Touch(150, Row(4), &s, &consumed);  // MAG
+  const bool magCycled = (action & kMenuMag) != 0 && s.mag == 1;
+  menu.Touch(150, Row(5), &s, &consumed);  // SCENERY
+  menu.Touch(150, Row(6), &s, &consumed);  // WIND
+  menu.Touch(150, Row(7), &s, &consumed);  // TURBULENCE
   menu.ScrollBy(1);
-  const bool scrolled = menu.Scroll() == 1;
+  menu.Touch(150, Row(7), &s, &consumed);  // EXPO at scroll 1 slot 7 = row 8
+  const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
+  // Scroll down to the bottom so RADIO is at slot 7.
+  menu.ScrollBy(1);
+  const bool scrolled = menu.Scroll() == MenuLayout::kMaxScroll && menu.Scroll() == 2;
   action = menu.Touch(150, Row(7), &s, &consumed);  // RADIO opens a page
   const bool radioRow = (action & kMenuRadio) != 0;
   action = menu.Touch(resetX, footerY, &s, &consumed);  // fixed footer RESET
-  const bool reset = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0 &&
+  const bool reset = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0 && s.mag == 0 &&
                      s.scenery == 0 && s.wind == 2 && s.turbulence == 1 && s.expo == 1 &&
-                     (action & kMenuReset) && menu.Scroll() == 1;
+                     (action & kMenuReset) && menu.Scroll() == 2;
   menu.Touch(resumeX, footerY, &s, &consumed);  // fixed footer RESUME
   const bool closed = !menu.IsOpen();
-  // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0, HUD 0 -> 1 -> 0.
+  // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0, HUD 0 -> 1 -> 0, MAG 0 -> 1 -> 0.
   menu.SetOpen(true);
   s.plane = 0;
   s.view = 0;
   s.hud = 0;
+  s.mag = 0;
   for (int k = 0; k != PlaneCount(); ++k) menu.Touch(150, Row(0), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
@@ -669,14 +724,16 @@ int main() {
   menu.Touch(150, Row(2), &s, &consumed);
   menu.Touch(150, Row(3), &s, &consumed);
   menu.Touch(150, Row(3), &s, &consumed);
-  const bool wrapped = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0;
+  menu.Touch(150, Row(4), &s, &consumed);
+  menu.Touch(150, Row(4), &s, &consumed);
+  const bool wrapped = s.plane == 0 && s.view == 0 && s.pip == 0 && s.hud == 0 && s.mag == 0;
   snprintf(buf, sizeof buf,
-           "open %d plane %d view %d pip %d hud %d all %d scroll %d radio %d reset %d close %d wrap %d",
-           opened, planeCycled, viewCycled, pipCycled, hudCycled, allCycled, scrolled, radioRow,
-           reset, closed, wrapped);
+           "open %d plane %d view %d pip %d hud %d mag %d all %d scroll %d radio %d reset %d close %d wrap %d",
+           opened, planeCycled, viewCycled, pipCycled, hudCycled, magCycled, allCycled, scrolled,
+           radioRow, reset, closed, wrapped);
   Check("C5 menu opens, cycles, scrolls, resets, closes, wraps",
-        opened && planeCycled && viewCycled && pipCycled && hudCycled && allCycled && scrolled &&
-            radioRow && reset && closed && wrapped,
+        opened && planeCycled && viewCycled && pipCycled && hudCycled && magCycled && allCycled &&
+            scrolled && radioRow && reset && closed && wrapped,
         buf);
 
   // C5b: every list row must be reachable and report its own action; the
@@ -686,7 +743,7 @@ int main() {
     for (int row = 0; row != MenuLayout::kListRows; ++row) {
       Menu m;
       m.SetOpen(true);
-      if (row >= MenuLayout::kVisibleRows) m.ScrollBy(1);
+      while (row >= m.Scroll() + MenuLayout::kVisibleRows) m.ScrollBy(1);
       Settings r;
       bool c = false;
       const int slot = row - m.Scroll();
@@ -694,7 +751,7 @@ int main() {
       if (!c || a == kMenuNone) okRows = false;
     }
     bool footerOk = true;
-    for (int sc = 0; sc != MenuLayout::kMaxScroll + 1; ++sc) {
+    for (int sc = 0; sc <= MenuLayout::kMaxScroll; ++sc) {
       Menu m;
       m.SetOpen(true);
       m.ScrollBy(sc);
@@ -760,11 +817,12 @@ int main() {
     ss.view = 1;
     ss.pip = 1;
     ss.hud = 1;
+    ss.mag = 1;
     bool c = false;
     const int act = m.Touch(resetX, footerY, &ss, &c);  // fixed footer RESET
     const bool flightReset = (act & kMenuReset) && ss.plane == 0 && ss.scenery == 0 &&
                              ss.wind == 2 && ss.turbulence == 1 && ss.expo == 1 &&
-                             ss.view == 0 && ss.pip == 0 && ss.hud == 0;
+                             ss.view == 0 && ss.pip == 0 && ss.hud == 0 && ss.mag == 0;
     const bool radioIntact = rr.order == kRadioOrderAETR && rr.ch[0] == 0 && rr.ch[1] == 1 &&
                              rr.ch[2] == 3 && rr.ch[3] == 2 && rr.inv[0] == 1 && rr.inv[1] == 0 &&
                              rr.inv[2] == 1 && rr.inv[3] == 0 && rr.trim[0] == 12 &&

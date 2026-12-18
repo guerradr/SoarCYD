@@ -489,6 +489,23 @@ void Renderer::Text(int x, int y, const char* text, uint16_t colour, uint8_t sca
 }
 
 //==============================================================================
+void Renderer::TextOutlined(int x, int y, const char* text, uint16_t colour,
+                            uint16_t outlineColour, uint8_t scale) {
+  Overlay o;
+  o.kind = Overlay::OV_TEXT_OUTLINE;
+  o.x = (int16_t)x;
+  o.y = (int16_t)y;
+  o.w = o.h = 0;
+  o.colour = colour;
+  o.key = outlineColour;  // OV_TEXT_OUTLINE: outline colour (OV_IMAGE uses key)
+  o.scale = scale == 0 ? 1 : scale;
+  size_t i = 0;
+  for (; text[i] != 0 && i + 1 < sizeof(o.text); ++i) o.text[i] = text[i];
+  o.text[i] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
 void Renderer::FillRect(int x, int y, int w, int h, uint16_t colour) {
   Overlay o;
   o.kind = Overlay::OV_RECT;
@@ -498,6 +515,25 @@ void Renderer::FillRect(int x, int y, int w, int h, uint16_t colour) {
   o.h = (int16_t)h;
   o.colour = colour;
   o.scale = 1;
+  o.text[0] = 0;
+  AddOverlay(o);
+}
+
+//==============================================================================
+void Renderer::FillRectAlpha(int x, int y, int w, int h, uint16_t colour, uint8_t alpha) {
+  if (alpha == 0 || w <= 0 || h <= 0) return;
+  if (alpha == 255) {
+    FillRect(x, y, w, h, colour);
+    return;
+  }
+  Overlay o;
+  o.kind = Overlay::OV_RECT_ALPHA;
+  o.x = (int16_t)x;
+  o.y = (int16_t)y;
+  o.w = (int16_t)w;
+  o.h = (int16_t)h;
+  o.colour = colour;
+  o.scale = alpha;
   o.text[0] = 0;
   AddOverlay(o);
 }
@@ -617,6 +653,104 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
         }
         break;
       }
+      case Overlay::OV_TEXT_OUTLINE: {
+        const int s = o.scale;
+        // Expanded glyph bounds: each glyph pixel gets a 1 px outline.
+        if (o.y - 1 + 7 * s <= bandY || o.y + 1 >= bandY + bandH) break;
+        if (s == 1) {
+          // Scale-1 HUD fast path: 4-neighbour outline, direct row writes.
+          int cx = o.x;
+          for (const char* p = o.text; *p != 0; ++p) {
+            const uint8_t ch = (uint8_t)*p;
+            for (int col = 0; col != 5; ++col) {
+              const uint8_t bits = kFont5x7[ch * 5 + col];
+              if (bits == 0) continue;
+              const int px = cx + col;
+              for (int row = 0; row != 7; ++row) {
+                if ((bits & (1u << row)) == 0) continue;
+                const int py = o.y + row;
+                if (py >= bandY && py < bandY + bandH) {
+                  uint16_t* dst = colourBuf + (py - bandY) * w_;
+                  if (px > 0) dst[px - 1] = o.key;
+                  if (px + 1 < w_) dst[px + 1] = o.key;
+                }
+                if (py - 1 >= bandY && py - 1 < bandY + bandH) {
+                  if (px >= 0 && px < w_) colourBuf[(py - 1 - bandY) * w_ + px] = o.key;
+                }
+                if (py + 1 >= bandY && py + 1 < bandY + bandH) {
+                  if (px >= 0 && px < w_) colourBuf[(py + 1 - bandY) * w_ + px] = o.key;
+                }
+              }
+            }
+            cx += 6;
+          }
+          cx = o.x;
+          for (const char* p = o.text; *p != 0; ++p) {
+            const uint8_t ch = (uint8_t)*p;
+            for (int col = 0; col != 5; ++col) {
+              const uint8_t bits = kFont5x7[ch * 5 + col];
+              if (bits == 0) continue;
+              const int px = cx + col;
+              if (px < 0 || px >= w_) continue;
+              for (int row = 0; row != 7; ++row) {
+                if ((bits & (1u << row)) == 0) continue;
+                const int py = o.y + row;
+                if (py >= bandY && py < bandY + bandH)
+                  colourBuf[(py - bandY) * w_ + px] = o.colour;
+              }
+            }
+            cx += 6;
+          }
+          break;
+        }
+        // Generic scale fallback.
+        int cx = o.x;
+        for (const char* p = o.text; *p != 0; ++p) {
+          const uint8_t ch = (uint8_t)*p;
+          for (int col = 0; col != 5; ++col) {
+            const uint8_t bits = kFont5x7[ch * 5 + col];
+            if (bits == 0) continue;
+            const int px = cx + col * s;
+            for (int row = 0; row != 7; ++row) {
+              if ((bits & (1u << row)) == 0) continue;
+              const int py = o.y + row * s;
+              for (int yy = py - 1; yy <= py + s; ++yy) {
+                if (yy < bandY || yy >= bandY + bandH) continue;
+                uint16_t* dst = colourBuf + (yy - bandY) * w_;
+                for (int xx = px - 1; xx <= px + s; ++xx) {
+                  if (xx >= px && xx < px + s && yy >= py && yy < py + s) continue;
+                  if (xx >= 0 && xx < w_) dst[xx] = o.key;
+                }
+              }
+            }
+          }
+          cx += 6 * s;
+        }
+        cx = o.x;
+        for (const char* p = o.text; *p != 0; ++p) {
+          const uint8_t ch = (uint8_t)*p;
+          for (int col = 0; col != 5; ++col) {
+            const uint8_t bits = kFont5x7[ch * 5 + col];
+            if (bits == 0) continue;
+            const int px = cx + col * s;
+            for (int row = 0; row != 7; ++row) {
+              if ((bits & (1u << row)) == 0) continue;
+              const int py = o.y + row * s;
+              for (int yy = 0; yy != s; ++yy) {
+                const int y = py + yy;
+                if (y < bandY || y >= bandY + bandH) continue;
+                uint16_t* dst = colourBuf + (y - bandY) * w_;
+                for (int xx = 0; xx != s; ++xx) {
+                  const int x = px + xx;
+                  if (x >= 0 && x < w_) dst[x] = o.colour;
+                }
+              }
+            }
+          }
+          cx += 6 * s;
+        }
+        break;
+      }
       case Overlay::OV_RECT: {
         const int y0 = Maximum(o.y, bandY);
         const int y1 = Minimum(o.y + o.h, bandY + bandH);
@@ -641,6 +775,30 @@ void Renderer::DrawOverlays(uint16_t* colourBuf, int bandY, int bandH) {
             n -= 2;
           }
           if (n != 0) *dst = col;
+        }
+        break;
+      }
+      case Overlay::OV_RECT_ALPHA: {
+        const int y0 = Maximum(o.y, bandY);
+        const int y1 = Minimum(o.y + o.h, bandY + bandH);
+        const int x0 = Maximum(o.x, 0);
+        const int x1 = Minimum(o.x + o.w, w_);
+        if (x0 >= x1 || y0 >= y1) break;
+        const int a = o.scale;
+        const int ia = 256 - a;
+        const int cr = (o.colour >> 11) & 0x1F;
+        const int cg = (o.colour >> 5) & 0x3F;
+        const int cb = o.colour & 0x1F;
+        for (int y = y0; y < y1; ++y) {
+          uint16_t* dst = colourBuf + (y - bandY) * w_ + x0;
+          const int n = x1 - x0;
+          for (int x = 0; x != n; ++x) {
+            const uint16_t s = dst[x];
+            const int r = ((((s >> 11) & 0x1F) * ia + cr * a) >> 8);
+            const int g = ((((s >> 5) & 0x3F) * ia + cg * a) >> 8);
+            const int b = (((s & 0x1F) * ia + cb * a) >> 8);
+            dst[x] = (uint16_t)((r << 11) | (g << 5) | b);
+          }
         }
         break;
       }

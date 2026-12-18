@@ -577,6 +577,15 @@ void Terrain::LaunchSite(Vec3* pos, Vec3* uphill) const {
 }
 
 //==============================================================================
+Vec3 Terrain::PilotStand() const {
+  if (Style().photoHeightfield) return PhotoCamera();
+  // Analytic sites: the pilot stands on the ridge crest at the world origin,
+  // not at the mid-slope launch point. The glider still launches from the
+  // steepest windward point so launch/lift physics are unchanged.
+  return Vec3(0.0f, 0.0f, Height(0.0f, 0.0f) + 1.65f);
+}
+
+//==============================================================================
 Vec3 Terrain::WindDirection() const {
   const TerrainStyle& st = Style();
   if (st.windBearingDeg != 0.0f) {

@@ -15,6 +15,7 @@
 #include "../src/render/renderer.h"
 #include "../src/terrain.h"
 #include "../src/ui/hud.h"
+#include "../src/ui/magnifier.h"
 #include "../src/ui/menu.h"
 #include "../src/ui/start_screen.h"
 
@@ -29,7 +30,7 @@ static bool HasText(Renderer& r, const char* text, uint16_t colour = 0, bool mat
   for (int i = 0; i != r.OverlaysUsed(); ++i) {
     Renderer::OverlayInfo o;
     if (!r.OverlayAt(i, &o)) continue;
-    if (o.kind != 0) continue;
+    if (o.kind != 0 && o.kind != 7) continue;
     if (strcmp(o.text, text) != 0) continue;
     if (matchColour && o.colour != colour) continue;
     return true;
@@ -41,8 +42,17 @@ static bool HasRectColour(Renderer& r, uint16_t colour, int yMin = 0, int yMax =
   for (int i = 0; i != r.OverlaysUsed(); ++i) {
     Renderer::OverlayInfo o;
     if (!r.OverlayAt(i, &o)) continue;
-    if (o.kind != 1) continue;
+    if (o.kind != 1 && o.kind != 6) continue;
     if (o.colour == colour && o.y >= yMin && o.y < yMax) return true;
+  }
+  return false;
+}
+
+static bool HasOutlinedText(Renderer& r) {
+  for (int i = 0; i != r.OverlaysUsed(); ++i) {
+    Renderer::OverlayInfo o;
+    if (!r.OverlayAt(i, &o)) continue;
+    if (o.kind == 7) return true;
   }
   return false;
 }
@@ -52,7 +62,7 @@ static bool NoBlackRects(Renderer& r, int* checked) {
   for (int i = 0; i != r.OverlaysUsed(); ++i) {
     Renderer::OverlayInfo o;
     if (!r.OverlayAt(i, &o)) continue;
-    if (o.kind != 1) continue;
+    if (o.kind != 1 && o.kind != 6) continue;
     ++*checked;
     const int lum = ((o.colour >> 11) & 0x1F) * 8 + ((o.colour >> 5) & 0x3F) * 4 +
                     (o.colour & 0x1F) * 8;
@@ -66,7 +76,7 @@ static bool TextWithin31(Renderer& r, int* count) {
   for (int i = 0; i != r.OverlaysUsed(); ++i) {
     Renderer::OverlayInfo o;
     if (!r.OverlayAt(i, &o)) continue;
-    if (o.kind != 0) continue;
+    if (o.kind != 0 && o.kind != 7) continue;
     ++*count;
     if (strlen(o.text) == 0 || strlen(o.text) > 31) ok = false;
   }
@@ -74,13 +84,13 @@ static bool TextWithin31(Renderer& r, int* count) {
 }
 
 static void Box(const Renderer::OverlayInfo& o, int* x, int* y, int* w, int* h) {
-  if (o.kind == 0) {
+  if (o.kind == 0 || o.kind == 7) {
     const int len = (int)strlen(o.text);
     *x = o.x;
     *y = o.y;
     *w = len * 6 * o.scale;
     *h = 7 * o.scale;
-  } else if (o.kind == 1) {
+  } else if (o.kind == 1 || o.kind == 6) {
     *x = o.x; *y = o.y; *w = o.w; *h = o.h;
   } else if (o.kind == 2) {
     const int x0 = o.x < o.w ? o.x : o.w, x1 = o.x < o.w ? o.w : o.x;
@@ -148,11 +158,43 @@ int main() {
         HasText(r, "CLB") && HasText(r, "+1.5") && HasText(r, "TIME") && HasText(r, "0:07") &&
         HasText(r, "BEST") && HasText(r, "0:05") && HasText(r, "CORE", HudPalette::kLiftCol, true) &&
         HasText(r, "touch") && HasText(r, "23 fps") && HasText(r, "6 m/s") &&
-        HasRectColour(r, HudPalette::kLiftCol, 30, 48) && HasRectColour(r, HudPalette::kRowBg) &&
-        HasRectColour(r, HudPalette::kPanelBg);
-    snprintf(buf, sizeof buf, "rects %d texts %d black-free %d fit %d items %d", rects, texts,
-             (int)noBlack, (int)fit, (int)items);
-    Check("H1 HUD palette, no black rects, text <=31, items", noBlack && fit && items, buf);
+        HasRectColour(r, HudPalette::kLiftCol, 30, 48) &&
+        HasRectColour(r, HudPalette::kBarTrack, 30, 48) && HasOutlinedText(r);
+    snprintf(buf, sizeof buf, "rects %d texts %d black-free %d fit %d transparent-items %d",
+             rects, texts, (int)noBlack, (int)fit, (int)items);
+    Check("H1 transparent HUD palette, no black rects, text <=31, items", noBlack && fit && items,
+          buf);
+  }
+
+  // H1c: alpha rect blend math: 50% red over black gives half-scale red in
+  // RGB565, and an opaque alpha rect is promoted to a plain solid rect.
+  {
+    Camera cam;
+    cam.pos = Vec3(0, 0, 10);
+    cam.forward = Vec3(1, 0, 0);
+    cam.up = Vec3(0, 0, 1);
+    cam.fovY = 0.9f;
+    cam.Update();
+    static uint16_t pix[32 * 16];
+    Renderer r2;
+    r2.BeginOffscreen(cam, 32, 16);
+    r2.SetSky(RGB565(0, 0, 0), RGB565(0, 0, 0));
+    r2.ClearGroundBackdrop();
+    r2.FillRectAlpha(0, 0, 32, 16, RGB565(255, 0, 0), 128);
+    r2.FlushTo(pix);
+    const uint16_t want = RGB565(127, 0, 0);
+    const bool half = pix[0] == want && pix[32 * 16 - 1] == want;
+    Renderer r3;
+    static uint16_t buf3[32 * 16];
+    r3.BeginOffscreen(cam, 32, 16);
+    r3.SetSky(RGB565(0, 0, 0), RGB565(0, 0, 0));
+    r3.ClearGroundBackdrop();
+    r3.FillRectAlpha(0, 0, 32, 16, RGB565(0, 255, 0), 255);
+    r3.FlushTo(buf3);
+    const bool opaque = buf3[0] == RGB565(0, 255, 0);
+    snprintf(buf, sizeof buf, "half 0x%04x want 0x%04x opaque %d", (unsigned)pix[0],
+             (unsigned)want, (int)opaque);
+    Check("H1c alpha rect blending is correct", half && opaque, buf);
   }
 
   // H1b: sinking vario/lift renders orange CLB-bar and SINK; calm vane says calm.
@@ -253,6 +295,7 @@ int main() {
     r.Dot(86, 168, 6, RGB565(255, 255, 255));
     DrawBootHint(r);
     DrawCrashBanner(r, "CRASHED 1:23  BEST 1:23", true);
+    DrawMagnifier(r, fakePip, 0);
     const int total = r.OverlaysUsed();
     const int headroom = Renderer::MAX_OVERLAYS - total;
     snprintf(buf, sizeof buf, "hud %d full frame %d / %d, headroom %d", hudCount, total,
@@ -336,6 +379,72 @@ int main() {
              (int)dragCancel);
     Check("H6 start buttons hit-test, drag cancels, consumed",
           rectsOk && noOverlap && closedOk && hits && outside && dragCancel, buf);
+  }
+
+  // H7: magnifier trigger and centre-lens layout: only in Pilot view, only
+  // when enabled and the projected model radius is below the small-model
+  // threshold; the lens stays clear of the top-right PIP, touch-stick ring,
+  // lower-left input label and bottom-right fps readout.
+  {
+    const bool trigger = !MagnifierActive(false, true, 1.0f) &&
+                         !MagnifierActive(true, false, 1.0f) &&
+                         MagnifierActive(true, true, 4.9f) &&
+                         !MagnifierActive(true, true, 5.1f) && !MagnifierActive(true, true, 0.0f);
+    const bool radius =
+        fabsf(ModelScreenRadiusPx(200.0f, 1.0f, 100.0f) - 2.0f) < 1e-4f &&
+        ModelScreenRadiusPx(200.0f, 1.0f, 0.0f) > 1e6f;
+    const int mx = MagnifierLayout::kX, my = MagnifierLayout::kY;
+    const int ms = MagnifierLayout::kSize;
+    const int pipX = HudLayout::kPipX - 1, pipY = HudLayout::kPipY - 1;
+    const int pipW = HudLayout::kPipW + 2, pipH = HudLayout::kPipH + 2;
+    const bool clearPip = !Overlap(mx, my, ms, ms, pipX, pipY, pipW, pipH);
+    const bool clearStick = !BoxHitsCircle(mx, my, ms, ms, HudLayout::kStickCx,
+                                           HudLayout::kStickCy, HudLayout::kTouchRingR);
+    const bool centered = mx + ms / 2 == SCR_W / 2 && my + ms / 2 == SCR_H / 2;
+    const bool inside = mx >= 0 && my >= 0 && mx + ms <= SCR_W && my + ms <= SCR_H;
+    static const uint16_t fake[1] = {0};
+    Renderer mr;
+    DrawMagnifier(mr, fake, 0);
+    bool hasRing = false, hasImage = false;
+    for (int i = 0; i != mr.OverlaysUsed(); ++i) {
+      Renderer::OverlayInfo o;
+      if (!mr.OverlayAt(i, &o)) continue;
+      if (o.kind == 3 && o.x == SCR_W / 2 && o.y == SCR_H / 2 &&
+          o.w == MagnifierLayout::kRadius)
+        hasRing = true;
+      if (o.kind == 5 && o.x == mx && o.y == my && o.w == ms && o.h == ms) hasImage = true;
+    }
+    const bool drawn = hasRing && hasImage;
+    snprintf(buf, sizeof buf, "trigger %d radius %d center %d inside %d pipclear %d stickclear %d drawn %d",
+             (int)trigger, (int)radius, (int)centered, (int)inside, (int)clearPip,
+             (int)clearStick, (int)drawn);
+    Check("H7 magnifier trigger/layout clears PIP and stick ring",
+          trigger && radius && centered && inside && clearPip && clearStick && drawn, buf);
+  }
+
+  // H8: input label moved to the lower-left and the attitude window moved to
+  // the true upper-right corner (no overlap between them).
+  {
+    Renderer r;
+    DrawHud(r, d, onFlags);
+    int inputX = -1, inputY = -1, inputW = 0, inputH = 0;
+    for (int i = 0; i != r.OverlaysUsed(); ++i) {
+      Renderer::OverlayInfo o;
+      if (!r.OverlayAt(i, &o)) continue;
+      if ((o.kind == 0 || o.kind == 7) && strcmp(o.text, "touch") == 0) {
+        Box(o, &inputX, &inputY, &inputW, &inputH);
+      }
+    }
+    const bool lowerLeft = inputX >= 0 && inputX < SCR_W / 2 && inputY > SCR_H / 2;
+    const bool pipUpper = HudLayout::kPipY == 2 &&
+                          !Overlap(HudLayout::kPipX - 1, HudLayout::kPipY - 1, HudLayout::kPipW + 2,
+                                   HudLayout::kPipH + 2, inputX, inputY, inputW, inputH) &&
+                          !Overlap(HudLayout::kPipX - 1, HudLayout::kPipY - 1, HudLayout::kPipW + 2,
+                                   HudLayout::kPipH + 2, MagnifierLayout::kX, MagnifierLayout::kY,
+                                   MagnifierLayout::kSize, MagnifierLayout::kSize);
+    snprintf(buf, sizeof buf, "input (%d,%d) %dx%d lowerLeft %d pipUpper %d", inputX, inputY,
+             inputW, inputH, (int)lowerLeft, (int)pipUpper);
+    Check("H8 DSM2/input label lower-left, PIP at top-right", lowerLeft && pipUpper, buf);
   }
 
   printf(gFail == 0 ? "OK: HUD/start-screen checks passed\n" : "FAILED %d check(s)\n", gFail);

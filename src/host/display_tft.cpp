@@ -113,17 +113,23 @@ class TftBandDisplay : public BandDisplay {
     }
 #ifdef PICASIM_PUSH_OVERLAP
     if (useDma_) {
-      // v0.19 never called initDMA(), so pushImageDMA returned without sending
-      // anything; the blocking path is the proven fallback. Here DMA is
-      // initialised in setup(), startWrite() holds CS low, and TFT_eSPI swaps
-      // the band's bytes and queues the transfer asynchronously. The renderer
-      // uses two colour buffers so the next band rasterises during the copy;
-      // PushBand/Wait wait for the previous transfer before buffer reuse.
+      // Swap to the ST7789's big-endian byte order here, before waiting for
+      // the previous band: with two colour buffers the previous DMA reads the
+      // other band, so this CPU pass overlaps that transfer. Then use the
+      // non-swapping pushImageDMA(const uint16_t*) overload (a non-const
+      // pointer would pick the overload that swaps a second time). startWrite
+      // holds CS low across the asynchronous transfer.
+      uint32_t* words = (uint32_t*)const_cast<uint16_t*>(pixels);
+      const int n = (320 * h) / 2;
+      for (int i = 0; i != n; ++i) {
+        const uint32_t v = words[i];
+        words[i] = ((v & 0x00FF00FFu) << 8) | ((v & 0xFF00FF00u) >> 8);
+      }
       if (!writeOpen_) {
         tft_.startWrite();
         writeOpen_ = true;
       }
-      tft_.pushImageDMA(0, y, 320, h, const_cast<uint16_t*>(pixels));
+      tft_.pushImageDMA(0, y, 320, h, (const uint16_t*)pixels);
       return;
     }
 #endif

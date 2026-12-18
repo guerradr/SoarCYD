@@ -29,6 +29,7 @@
 #include "sim/step_policy.h"
 #include "terrain.h"
 #include "ui/hud.h"
+#include "ui/magnifier.h"
 #include "ui/menu.h"
 #include "ui/radio_page.h"
 #include "ui/start_screen.h"
@@ -70,13 +71,13 @@ static bool touchActive = false;
 // direction of travel, not the body attitude (which swings with roll/pitch).
 static ChaseCam chase;
 
-// Pilot view: the fixed eye on the ground the model is flown from, 1.7 m above
-// the terrain at the launch point. It never moves during a flight, so the ridge
-// hides the model exactly as it would in life.
+// Pilot view: the fixed eye on the ground the model is flown from: the ridge
+// crest for analytic sites, the photograph camera point for heightfield
+// photos. It never moves during a flight, so the ridge hides the model as it
+// would in life.
 static Vec3 pilotEye;
 static float pilotYaw = 0.0f;    // smoothed aim heading
 static float pilotPitch = 0.0f;  // smoothed aim pitch
-static const float kEyeHeight = 1.65f;  // PicaSim's observerHeight
 
 // The attitude picture-in-picture: a small window rendered from the SAME pilot
 // eye, aimed at the model, with no ground and no horizon - just the model
@@ -84,7 +85,13 @@ static const float kEyeHeight = 1.65f;  // PicaSim's observerHeight
 static const int PIP_W = 80, PIP_H = 48;
 static const uint16_t kPipKey = RGB565(255, 0, 255);  // transparency key
 static uint16_t* pipBuf = nullptr;  // allocated at boot: .bss is the scarce resource
-static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 12;
+static const int PIP_X = SCR_W - PIP_W - 4, PIP_Y = 2;
+
+// Centre magnifier: a small zoomed offscreen view of a distant model, shown
+// only while the model is just a few pixels across (Pilot view, MAG On).
+static const int MAG_W = MagnifierLayout::kSize, MAG_H = MagnifierLayout::kSize;
+static const uint16_t kMagKey = RGB565(255, 0, 255);
+static uint16_t* magBuf = nullptr;
 
 static const char* const kRadioAxisNames[4] = {"AIL", "ELE", "RUD", "THR"};
 static Photofield photofield;
@@ -244,14 +251,11 @@ static void launch() {
   camera.Update();
   chase.Reset(camera);
 
-  // The pilot stands at the launch point, at eye height, looking along the
-  // throw. A panorama was taken from one point at one height, so there the eye
-  // IS that point - PicaSim pins its observer the same way (Observer.cpp skips
-  // the eye offset for TYPE_PANORAMA). Anywhere else, the usual 1.65 m above
-  // the ground.
-  const bool pinnedEye = terrain.Style().photoHeightfield;
-  pilotEye = Vec3(site.x, site.y,
-                  pinnedEye ? site.z : terrain.Height(site.x, site.y) + kEyeHeight);
+  // The pilot stands on the ridge crest for analytic sites, or at the
+  // photograph's own camera point for a heightfield photo (PicaSim pins its
+  // observer the same way). The glider still launches from the steepest
+  // windward slope point above, so flight physics are unchanged.
+  pilotEye = terrain.PilotStand();
   pilotYaw = atan2f(rot.RowX().y, rot.RowX().x);
   pilotPitch = 0.0f;
 }
@@ -293,6 +297,7 @@ static void load_settings() {
   settings.view = prefs.getUChar("view", settings.view);
   settings.pip = prefs.getUChar("pip", settings.pip);
   settings.hud = prefs.getUChar("hud", settings.hud);
+  settings.mag = prefs.getUChar("mag", settings.mag);
   score.best = (float)prefs.getUShort("best", 0);
   // Guard against a stale or hand-edited NVS blob.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
@@ -303,6 +308,7 @@ static void load_settings() {
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
   settings.hud = ClampToRange(settings.hud, 0, 1);
+  settings.mag = ClampToRange(settings.mag, 0, 1);
 }
 
 //------------------------------------------------------------------------------
@@ -315,6 +321,7 @@ static void save_settings() {
   prefs.putUChar("view", (uint8_t)settings.view);
   prefs.putUChar("pip", (uint8_t)settings.pip);
   prefs.putUChar("hud", (uint8_t)settings.hud);
+  prefs.putUChar("mag", (uint8_t)settings.mag);
   prefs.putUShort("best", (uint16_t)(score.best + 0.5f));
 }
 
@@ -423,6 +430,7 @@ static void apply_settings(int action) {
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.pip = ClampToRange(settings.pip, 0, 1);
   settings.hud = ClampToRange(settings.hud, 0, 1);
+  settings.mag = ClampToRange(settings.mag, 0, 1);
   // Photofield sites are flown from the pilot's eye only: the photograph was
   // taken from one point, so there is nothing sensible for a chase camera to
   // show. Selecting one forces pilot view, leaves it locked, and the view you
@@ -470,9 +478,9 @@ static void apply_settings(int action) {
     chase.Reset(camera);
   }
   save_settings();
-  Serial.printf("[menu] plane %s, view %s, attitude %s, hud %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
+  Serial.printf("[menu] plane %s, view %s, attitude %s, hud %s, mag %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
                 PlaneInfo(settings.plane).name, kViewNames[settings.view],
-                kPipNames[settings.pip], kHudNames[settings.hud],
+                kPipNames[settings.pip], kHudNames[settings.hud], kMagNames[settings.mag],
                 Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
                 kTurbulenceLevels[settings.turbulence], kExpoLevels[settings.expo]);
 }
@@ -765,7 +773,7 @@ static void update_camera(float dt) {
 // no ground and no horizon. Uses the frame's own renderer before the main
 // geometry is collected, so no second copy of its arrays is needed.
 static void render_pip(Renderer& r) {
-  if (settings.pip != 0 || !pipBuf) return;  // its own switch, independent of the camera
+  if (settings.view != 1 || settings.pip != 0 || !pipBuf) return;
   Camera pc;
   pc.pos = pilotEye;
   const float gliderSpan = 2.0f * GliderRadius(glider) * 0.9f;  // ~wing span
@@ -800,8 +808,31 @@ static void render_pip(Renderer& r) {
 }
 
 //------------------------------------------------------------------------------
+// Centre magnifier: the same kind of offscreen model-only view as the attitude
+// window, zoomed so the distant glider fills the little centre lens.
+static void render_mag(Renderer& r) {
+  if (!magBuf) return;
+  Camera pc;
+  pc.pos = pilotEye;
+  float yaw, pitch;
+  AimAngles(pilotEye, glider.Body().pos, pilotYaw, &yaw, &pitch);
+  const float dist = (glider.Body().pos - pilotEye).Length();
+  const float gliderSpan = 2.0f * GliderRadius(glider) * 0.9f;
+  pc.forward = ForwardFromYawPitch(yaw, pitch);
+  pc.up = Vec3(0, 0, 1);
+  pc.fovY = ZoomViewFovForSpan(gliderSpan, dist, (float)MAG_W / (float)MAG_H);
+  pc.Update();
+  r.BeginOffscreen(pc, MAG_W, MAG_H);
+  r.SetSky(kMagKey, kMagKey);
+  r.ClearGroundBackdrop();
+  const PlaneStyle& plane = PlaneInfo(settings.plane);
+  DrawGlider(r, glider, PlaneMesh(settings.plane), plane.wing, plane.fuselage);
+  r.FlushTo(magBuf);
+}
+
+//------------------------------------------------------------------------------
 static void blit_pip(Renderer& r) {
-  if (settings.pip != 0 || !pipBuf) return;
+  if (settings.view != 1 || settings.pip != 0 || !pipBuf) return;
   // A settings panel owns the whole screen area it needs; the window would
   // otherwise sit on top of its right-hand column.
   if (menu.IsOpen() || radioPage.IsOpen()) return;
@@ -1029,6 +1060,9 @@ void setup() {
   pipBuf = (uint16_t*)malloc(sizeof(uint16_t) * PIP_W * PIP_H);
   Serial.printf("[mem] pip buffer %s (%u bytes), heap %u\n", pipBuf ? "ok" : "FAILED",
                 (unsigned)(sizeof(uint16_t) * PIP_W * PIP_H), ESP.getFreeHeap());
+  magBuf = (uint16_t*)malloc(sizeof(uint16_t) * MAG_W * MAG_H);
+  Serial.printf("[mem] mag buffer %s (%u bytes), heap %u\n", magBuf ? "ok" : "FAILED",
+                (unsigned)(sizeof(uint16_t) * MAG_W * MAG_H), ESP.getFreeHeap());
   display = CreateTftBandDisplay(tft);
   Serial.printf("[disp] push %s\n", display->DmaActive() ? "dma-overlap" : "blocking");
   load_settings();
@@ -1200,6 +1234,7 @@ void loop() {
   static PhysicsStepper stepper;
   static uint32_t pipCycle = 0;
   static int pipLastSetting = -1;
+  static bool magWasActive = false;
 
   const uint32_t nowUs = micros();
   const float realDt = (nowUs - lastUs) * 1e-6f;
@@ -1280,16 +1315,32 @@ void loop() {
   const uint32_t tBuild = micros();
   // The attitude window is rendered first, into its own buffer, using this same
   // renderer (a second instance would cost ~34 KB of DRAM we do not have).
-  // The attitude window is a small secondary view: render it every other
-  // frame (immediately when switched on) and reuse the last buffer between
-  // renders, halving its cost without flicker.
-  const bool pipSettingChanged = settings.pip != pipLastSetting;
+  // The attitude window is a Pilot-view element: hidden and not rendered in
+  // chase view. It renders every other frame (immediately when switched on),
+  // and the centre magnifier uses the opposite frame parity.
+  const bool pipActive = settings.view == 1 && settings.pip == 0 && pipBuf != nullptr;
+  const bool pipSettingChanged = (int)pipActive != pipLastSetting;
+  bool magDesired = false;
   const uint32_t tPip0 = micros();
   if (!startScreen.IsOpen()) {
-    pipLastSetting = settings.pip;
-    if (settings.pip == 0 && pipBuf && (pipSettingChanged || (pipCycle & 1u) == 0))
-      render_pip(renderer);
+    if (settings.view == 1 && settings.mag == 0 && magBuf != nullptr && !glider.Crashed() &&
+        !menu.IsOpen() && !radioPage.IsOpen()) {
+      const float focal = (SCR_H * 0.5f) / tanf(ClampToRange(camera.fovY, 0.05f, 3.0f) * 0.5f);
+      const float dist = (glider.Body().pos - pilotEye).Length();
+      const float rpx = ModelScreenRadiusPx(focal, GliderRadius(glider), dist);
+      magDesired = MagnifierActive(true, true, rpx);
+    }
+    pipLastSetting = pipActive ? 1 : 0;
+    // Attitude window every 3rd frame (8 Hz at 24 fps), magnifier every 6th
+    // frame (4 Hz), on non-colliding phases so both offscreen passes stay
+    // cheap on the ridge-view terrain budget.
+    if (pipActive && (pipSettingChanged || (pipCycle % 3u) == 0)) render_pip(renderer);
+    if (magDesired && (!magWasActive || (pipCycle % 6u) == 1)) render_mag(renderer);
+    magWasActive = magDesired;
     pipCycle++;
+  } else {
+    pipLastSetting = -1;
+    magWasActive = false;
   }
   pipUs += micros() - tPip0;
   renderer.Begin(camera, display);
@@ -1327,10 +1378,11 @@ void loop() {
 #endif
     const uint32_t hudFlags =
         HudVisibleFlags(settings.hud == 0, devBuild, touchActive, glider.Crashed(),
-                        settings.pip == 0 && pipBuf != nullptr, hd.lift);
+                        settings.view == 1 && settings.pip == 0 && pipBuf != nullptr, hd.lift);
     DrawHud(renderer, hd, hudFlags);
     if (hudFlags & kHudStickRing) queue_touch_ring(renderer);
     if (hudFlags & kHudPip) blit_pip(renderer);
+    if (magDesired) DrawMagnifier(renderer, magBuf, kMagKey);
     if (!menu.IsOpen() && !radioPage.IsOpen() && (int32_t)(flightHintUntil - millis()) > 0)
       DrawBootHint(renderer);
   }

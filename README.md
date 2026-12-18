@@ -19,6 +19,7 @@ Everything runs in the ESP32's internal memory.
 | HUD redesign + start screen (v0.41) | verified on the CYD: start/menu/radio frames, Meadow/MtnPhoto HUD frames, HUD delta 0.58 ms raster, Meadow pilot 8.55 ms vs 8.2 ms v0.39 |
 | Scenery detail (v0.42) | verified on the CYD: vertex colour/gully patches, smooth sky gradient, procedural clouds, 14x14 mesh, attitude glider shading; steady fps 24/24.2/24/25/24/20.8, heap >=154 KB |
 | Display push overlap (v0.43) | DMA double-buffered band push behind `PICASIM_PUSH_OVERLAP`; `K` runtime toggle; `Y` panel readback DMA==blocking; 200/200 identical frames; Meadow 26.0 vs 21.5 fps blocking; heap >=165 KB |
+| Transparent HUD + ridge pilot + magnifier (v0.44) | transparent outlined HUD (alpha cards measured 4.4 ms, fell back), ridge-crest pilot eye, Pilot-only PIP at top-right, DSM2/input lower-left, MAG row + 64 px magnifier, terrain-following shadow; all PC gates, panel readback and 200-frame soak pass |
 | DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
 | Touch settings menu, touch stick | verified on the CYD over the same code path a finger uses |
 | Display image quality | measured only as numbers (frame dumps); needs eyes on the panel for "does it look good" |
@@ -115,7 +116,7 @@ never blocks the game loop.
   panel; taps/drags inside that circle only move the stick and drags never
   open the panel. There is no permanent SETUP button; a short boot hint says
   "tap outside stick: setup". The panel has a scrollable list (PLANE, VIEW,
-  ATTITUDE, HUD, SCENERY, WIND, TURB, EXPO, RADIO) and a fixed footer with
+  ATTITUDE, HUD, MAG, SCENERY, WIND, TURB, EXPO, RADIO) and a fixed footer with
   RESET and RESUME. Swipe/drag up or down scrolls whole rows without changing
   a setting; a tap (no drag) activates a row. RESET restores flight settings
   only (never radio setup or bind protocol). The flight pauses while the panel
@@ -124,17 +125,17 @@ never blocks the game loop.
   attitude window, touch-stick ring and crash message stay independent).
   Settings are saved to NVS and restored at boot.
 
-| View mode (SETUP -> VIEW: Chase+PIP / Chase / Pilot) | What you see |
+| View mode (SETUP -> VIEW: Chase / Pilot) | What you see |
 | --- | --- |
-| Chase+PIP | Camera behind the model at a constant size, plus the attitude window in the top right. |
-| Chase | The same camera with nothing over the picture. |
-| Pilot | A fixed eye on the ground at the launch point, 1.7 m up, tracking the model. It zooms with distance, but never enough to lose the ground. |
+| Chase | Camera behind the model at a constant size; no attitude window. |
+| Pilot | A fixed eye on the ground at the ridge crest for analytic sites (the photograph camera point for a photofield), tracking the model. It zooms with distance, keeps the horizon in frame, and shows the optional top-right attitude window and centre magnifier. |
 
-The **attitude window** (top right, chase mode) is a second view from the same
-pilot eye aimed at the model: flat background, no ground, no horizon, just the
-model, so roll, pitch and yaw are readable at a glance. It renders every other
-frame (about 2 ms a frame on average) and reuses the last buffer between renders.
-Switch views with the **VIEW** row in SETUP, or `V` on the serial console.
+The **attitude window** (top right, Pilot view only) is a second view from the
+same pilot eye aimed at the model: flat background, no ground, no horizon, just
+the model, so roll, pitch and yaw are readable at a glance. It renders every
+third frame and reuses the last buffer between renders; it is hidden and not
+rendered in Chase view. Switch views with the **VIEW** row in SETUP, or `V` on
+the serial console.
 
 
 | Glider | Throw | Character |
@@ -157,13 +158,16 @@ gradient with procedural distant clouds (photo sites keep their own sky),
 the analytic hill mesh is a 14x14 grid over the same world extent, and the
 glider's top/underside shading follows its attitude relative to the sun.
 
-The HUD uses the same navy/slate palette as the menu: a top-left card with
-speed, AGL and climb + bar (green lift, orange sink), a top-centre card with
-flight time, best time and wind vane, the top-right attitude window with a
-small input label, and an fps readout in dev builds only. It shows `CORE` when
-the air under the model is rising and `SINK` when it is descending. HUD Off
-hides the flight HUD layer while keeping the attitude window, touch-stick ring
-and crash message.
+The HUD is a transparent navy-outlined text layer (no backing cards): speed,
+AGL and climb + bar at top-left, flight time, best time and wind vane at
+top-centre, input source at lower-left, and fps in dev builds only. The
+attitude window is Pilot-view only and sits in the true upper-right corner; it
+is hidden and not rendered in chase view. The MAG row toggles a centre 64 px
+magnifier that appears when the distant model is only a few pixels across.
+The pilot's ground eye stands on the ridge crest on analytic sites (photo
+sites stay at the photograph's camera point), and the glider shadow is a
+terrain-conforming ellipse. HUD Off hides the flight HUD layer while keeping
+the attitude window, touch-stick ring and crash message.
 
 ## Build and checks
 

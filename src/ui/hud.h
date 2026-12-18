@@ -14,8 +14,8 @@ namespace HudLayout {
 const int kCardY = 4, kCardH = 38;
 const int kLeftX = 4, kLeftW = 88;
 const int kMidX = 94, kMidW = 112;
-const int kPipX = SCR_W - 80 - 4, kPipY = 12, kPipW = 80, kPipH = 48;
-const int kInputY = 2, kInputH = 9;
+const int kPipX = SCR_W - 80 - 4, kPipY = 2, kPipW = 80, kPipH = 48;
+const int kInputX = 4, kInputY = SCR_H - 11, kInputH = 9;
 const int kFpsX = SCR_W - 47, kFpsY = SCR_H - 11, kFpsW = 44, kFpsH = 10;
 const int kHintX = 4, kHintY = 52, kHintW = 146, kHintH = 11;
 const int kStickCx = 86, kStickCy = 168, kStickR = 64, kStickGuard = 8;
@@ -35,6 +35,9 @@ const uint16_t kValueCol = RGB565(255, 214, 80);
 const uint16_t kHintCol = RGB565(150, 160, 170);
 const uint16_t kLiftCol = RGB565(80, 230, 120);
 const uint16_t kSinkCol = RGB565(255, 150, 40);
+// HUD card translucency (0..255); text and small gauges stay opaque.
+const uint8_t kPanelAlpha = 176;
+const uint8_t kRowAlpha = 150;
 }  // namespace HudPalette
 
 enum HudFlag : uint32_t {

@@ -114,7 +114,8 @@ class Renderer {
   int OverlaysUsed() const { return no_; }
   // Read-only snapshot of a queued overlay (used by the HUD/start-screen
   // tests to check colours, text lengths and bounding boxes). Kind ids:
-  // 0 text, 1 rect, 2 line, 3 ring, 4 dot, 5 image.
+  // 0 text, 1 rect, 2 line, 3 ring, 4 dot, 5 image, 6 alpha rect (scale=alpha),
+  // 7 outlined text (scale=font scale).
   struct OverlayInfo {
     uint8_t kind;
     int16_t x, y, w, h;
@@ -141,7 +142,14 @@ class Renderer {
 
   // Overlays drawn on top of the 3D image inside the bands (no flicker).
   void Text(int x, int y, const char* text, uint16_t colour, uint8_t scale = 2);
+  // Text drawn directly over the scene with a 1-pixel outline in outlineColour
+  // (transparent HUD: no opaque backing cards).
+  void TextOutlined(int x, int y, const char* text, uint16_t colour,
+                    uint16_t outlineColour, uint8_t scale = 1);
   void FillRect(int x, int y, int w, int h, uint16_t colour);
+  // Translucent rectangle: alpha 0..255 (255 is opaque). Used by the flight HUD
+  // cards so the scene shows through the menu-palette panels.
+  void FillRectAlpha(int x, int y, int w, int h, uint16_t colour, uint8_t alpha);
   void Line(int x0, int y0, int x1, int y1, uint16_t colour, uint8_t thickness = 1);
   void Ring(int cx, int cy, int radius, uint16_t colour);
   void Dot(int cx, int cy, int radius, uint16_t colour);
@@ -173,7 +181,16 @@ class Renderer {
     uint8_t depthOnly;
   };
   struct Overlay {
-    enum Kind : uint8_t { OV_TEXT, OV_RECT, OV_LINE, OV_RING, OV_DOT, OV_IMAGE } kind;
+    enum Kind : uint8_t {
+      OV_TEXT,
+      OV_RECT,
+      OV_LINE,
+      OV_RING,
+      OV_DOT,
+      OV_IMAGE,
+      OV_RECT_ALPHA,
+      OV_TEXT_OUTLINE
+    } kind;
     int16_t x, y, w, h;
     uint16_t colour;
     uint8_t scale;

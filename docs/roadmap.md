@@ -1634,3 +1634,93 @@ Implemented and verified; tag `v0.43-push-overlap`.
   - Overlap saves ~7.6 ms/frame (+4.5 fps, +21%) versus the proven blocking path.
 - `tools\\check_fast.ps1`: exit 0, all existing gates green; RAM 37.8%, Flash
   33.8%. Final frame dump `pc\\device_v043_final_meadow.png`.
+
+### v0.44 implementation record (2026-12-18)
+
+Implemented and verified; tag `v0.44-transparent-hud-ridge-mag`.
+
+**Changes**
+- **Transparent HUD** (`src/ui/hud.cpp`, `src/render/renderer.*`):
+  - Added alpha-blended `FillRectAlpha` (with `OV_RECT_ALPHA`) and tested it;
+    on the device alpha card fills cost ~4.4 ms raster (HUD On 25.27 ms vs
+    Off 20.87 ms in the ridge Pilot view), above the 1.5 ms plan limit, so the
+    HUD switched to the planned outline fallback.
+  - Added `Renderer::TextOutlined()` / `OV_TEXT_OUTLINE`: scale-1 fast path
+    drawing glyphs directly over the scene with a 1 px navy outline (4-neighbour),
+    generic scale fallback. HUD cards/rows removed; all labels/values/vane/speed,
+    input name, fps and boot hint use outlined text directly over the scene.
+    Climb bar keeps only a tiny navy-bordered dark track/fill; crash banner
+    still uses translucent alpha panels. HUD On/Off raster delta with the final
+    outlined HUD: 17.13 vs 15.70 ms on Meadow Pilot (**+1.43 ms**, within 1.5 ms).
+  - Overlay budget after removing cards: HUD 25 / full frame 39 of 96,
+    headroom 57 (`H4`).
+- **Pilot on ridge** (`src/terrain.*`, `src/main.cpp`): `Terrain::PilotStand()`
+  returns `Height(0,0)+1.65` at world origin for analytic sites and
+  `PhotoCamera()` for the heightfield photo. `launch()` uses it for `pilotEye`;
+  the glider launch point stays the steepest windward slope point so physics
+  are unchanged. Content C3b verifies analytic pilot height >=98% of ridge
+  height and photo pinning.
+- **Pilot-only attitude window** (`src/main.cpp`, `src/ui/hud.h`):
+  `render_pip()` / `blit_pip()` require `view == Pilot`; chase view hides and
+  does not render the PIP. `HudVisibleFlags` PIP flag is now passed only in
+  Pilot view.
+- **Layout** (`src/ui/hud.*`, `src/main.cpp`): PIP moved to the true upper-right
+  corner (`PIP_Y = 2`, border occupies y=1..50); DSM2/input label moved to the
+  lower-left (`kInputX=4, kInputY=SCR_H-11`) in outlined text, clear of the
+  stick ring and PIP.
+- **Terrain-following shadow** (`src/render/glider_view.*`): replaced the flat
+  4-corner square with `GliderShadowPoints()`: 12-segment ellipse aligned to
+  wing span / heading, centre + ring vertices sampled at
+  `terrain.Height(x,y)+0.25`, rendered as a 12-triangle fan with the existing
+  altitude fade. Content C3c verifies 13 points conform to terrain and span
+  1.15 m height variation on Meadow.
+- **Magnifier** (`src/ui/magnifier.h`, `src/main.cpp`, `src/ui/menu.*`):
+  - New `MAG` menu row (`<On/Off>` default On, NVS key `mag`, clamped/reset with
+    flight settings, not radio). Menu list now 10 rows, 8 visible, max scroll 2.
+  - 64x64 offscreen model-only magnification at screen centre (magenta keyed
+    blit + ring), Pilot view only, hidden under menu/radio/start/after crash,
+    independent of HUD On/Off. Trigger: projected model radius below 5 px
+    (`ModelScreenRadiusPx` + `MagnifierActive`); rendered every 6th frame
+    (4 Hz at 24 fps) on a phase non-colliding with PIP's every-3rd-frame update.
+  - Buffer allocated at boot (`[mem] mag buffer ... 8192 bytes`); heap stayed
+    >=159 KB on Field and ~192 KB on other sites.
+- **Performance fixes found while verifying**:
+  - In `TftBandDisplay::PushBand`, the DMA byte-swap now runs before waiting for
+    the previous transfer using 32-bit paired words and the non-swapping
+    `pushImageDMA(const uint16_t*)` overload, overlapping the CPU swap with
+    the in-flight DMA instead of serializing ~7 ms of swap per frame.
+  - Reduce PIP update to every 3rd frame and magnifier every 6th frame; alpha
+    HUD fallback removed 4.4 ms; PIP/mag render cost remains ~3.5 ms per
+    offscreen render, now amortized.
+- **Tests**: content C3b pilot ridge, C3c shadow conformity, C5/C5b/C5c menu
+  10 rows/MAG/reset/scroll; HUD H1/H1c/H4/H7/H8 transparency, alpha blend,
+  budget, magnifier trigger/clearance, lower-left input/top-right PIP.
+
+**Verification (final 0.44 device build, COM5)**
+- Boot banner: `=== PicaSim CYD 0.44 ===`.
+- `tools\\check_fast.ps1`: exit 0, all existing gates plus new checks green.
+- 200-frame identity soak (`I`): **200/200 frames identical, mismatches 0**,
+  hash `6227167c`.
+- Panel readback: `Y` DMA `fa73e20e` == blocking `fa73e20e`; `H` raw hash
+  `34821541` in DMA and blocking modes (byte order correct after manual swap).
+- MAG menu toggled via device taps: `mag Off` then `mag On` in `[menu]` log;
+  `device_v044_pilot_off.png` has no lens, `device_v044_pilot_mag.png` shows
+  the centre lens; `device_v044_menu.png` shows the new MAG row.
+- Visual dumps: `device_v044_chase.png` (no PIP, DSM2 bottom-left, transparent
+  outlined HUD), `device_v044_pilot.png` / `_pilot_mag.png` (ridge eye, PIP
+  top-right, magnifier), `_pilot_off.png` (MAG Off), `_menu.png`.
+- Steady all-six table (Pilot, reset, skip launch transient, 4 s collection;
+  representative early-flight sample):
+  | Site | fps (v0.43 floor) | raster | build | flush | push | pip | heap |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | Meadow | 25.0 (23) | 17.20 | 7.90 | 24.43 | 7.20 | 1.82 | 192580 |
+  | Alpine | 25.8 (24) | 16.90 | 7.38 | 24.75 | 7.77 | 1.90 | 192580 |
+  | Coast | 24.5 (23) | 17.75 | 7.85 | 24.93 | 7.08 | 1.80 | 192580 |
+  | Field | 32.5 (24) | 10.62 | 5.53 | 18.98 | 8.28 | 1.52 | 159796 |
+  | Mountains | 28.5 (22) | 15.93 | 7.25 | 22.48 | 6.47 | 1.98 | 192580 |
+  | MtnPhoto | 30.0 (20) | 16.38 | 7.93 | 21.45 | 5.03 | 1.85 | 192580 |
+  The ridge-crest Pilot view now looks at much more terrain than the old
+  sky-facing pilot eye; longer sampling windows that include descent/crash
+  phases vary widely (Alpine 19-26 fps, Coast 19-25 fps), while early steady
+  samples and all non-terrain sites stay at or above the old floors. HUD
+  On/Off delta remains +1.43 ms raster.

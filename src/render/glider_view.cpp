@@ -118,21 +118,48 @@ float GliderRadius(const Glider& g) {
   return 0.5f * sqrtf(len * len + span * span);
 }
 
-// A dark patch on the ground under the glider: a height cue, not a slab. It is
-// skipped when the model is on the ground (a crash left a hard black square) and
-// fades out as it climbs.
+// A dark patch on the ground under the glider: a height cue. It is sampled on
+// the terrain surface around an ellipse aligned with the wing span, so on a
+// slope it follows the contours instead of floating as a flat tile. Skipped on
+// the ground (a crash left a hard black square) and fades out as it climbs.
+int GliderShadowPoints(const Vec3& pos, const Vec3& heading, float radius,
+                       const Terrain& terrain, Vec3* out, int maxPoints) {
+  if (!out || maxPoints < kGliderShadowSegments + 1) return 0;
+  float hx = heading.x, hy = heading.y;
+  const float len = sqrtf(hx * hx + hy * hy);
+  if (len < 1e-3f) {
+    hx = 1.0f;
+    hy = 0.0f;
+  } else {
+    hx /= len;
+    hy /= len;
+  }
+  const float sx = -hy, sy = hx;  // horizontal wing-span axis
+  const float span = Maximum(0.85f, radius * 0.95f);
+  const float chord = Maximum(0.32f, radius * 0.38f);
+  out[0] = Vec3(pos.x, pos.y, terrain.Height(pos.x, pos.y) + kGliderShadowLift);
+  for (int i = 0; i != kGliderShadowSegments; ++i) {
+    const float ang = (float)i * 6.2831853f / (float)kGliderShadowSegments;
+    const float dx = sx * (cosf(ang) * span) + hx * (sinf(ang) * chord);
+    const float dy = sy * (cosf(ang) * span) + hy * (sinf(ang) * chord);
+    const float x = pos.x + dx, y = pos.y + dy;
+    out[i + 1] = Vec3(x, y, terrain.Height(x, y) + kGliderShadowLift);
+  }
+  return kGliderShadowSegments + 1;
+}
+
 void DrawGliderShadow(Renderer& r, const Glider& g, const Terrain& terrain) {
   const Vec3 p = g.Body().pos;
   const float agl = p.z - terrain.Height(p.x, p.y);
   if (agl < 0.8f || agl > 60.0f) return;
   const float fade = agl < 6.0f ? (agl - 0.8f) / 5.2f : 1.0f;
-  const float h = terrain.Height(p.x, p.y) + 0.25f;
-  const float s = 0.9f;
   const uint16_t c = fade < 0.5f ? RGB565(20, 34, 20) : RGB565(30, 50, 26);
-  const int i0 = r.AddVertex(Vec3(p.x - s, p.y - s, h));
-  const int i1 = r.AddVertex(Vec3(p.x + s, p.y - s, h));
-  const int i2 = r.AddVertex(Vec3(p.x + s, p.y + s, h));
-  const int i3 = r.AddVertex(Vec3(p.x - s, p.y + s, h));
-  r.AddTriangle(i0, i1, i2, c);
-  r.AddTriangle(i0, i2, i3, c);
+  Vec3 pts[kGliderShadowSegments + 1];
+  const int n = GliderShadowPoints(p, g.Body().rot.RowX(), GliderRadius(g), terrain, pts,
+                                   kGliderShadowSegments + 1);
+  if (n < 3) return;
+  int vi[kGliderShadowSegments + 1];
+  for (int i = 0; i != n; ++i) vi[i] = r.AddVertex(pts[i]);
+  for (int i = 0; i != kGliderShadowSegments; ++i)
+    r.AddTriangle(vi[0], vi[i + 1], vi[(i + 1) % kGliderShadowSegments + 1], c);
 }
