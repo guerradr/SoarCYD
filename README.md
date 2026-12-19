@@ -262,6 +262,10 @@ src/data/flatland_heightmap.h --min-z -8.38 --max-z 609.42 --plain-height -100
 --name Flatland --ns pica_flatland_height --fade 120` bake the Flatland
 panorama and collision grid.
 
+The 3D engine's performance rules and every lesson from the CYD iterations
+(including the StickTime port's findings) are collected in
+[`docs/3d-engine-lessons.md`](docs/3d-engine-lessons.md).
+
 ## Limits of this build
 
 - Eight aircraft and seven sceneries: Weasel/Ridge/Micro, ASW15, Extra3D,
