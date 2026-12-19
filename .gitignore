@@ -15,3 +15,12 @@ secrets/*
 # generated flasher site
 /site/
 
+
+# reference checkouts (PicaSim data/source used by the bakers)
+vendor/
+
+# PC probe build artifacts (sources and reports stay tracked)
+pc/*.exe
+pc/*.pdb
+pc/*.png
+

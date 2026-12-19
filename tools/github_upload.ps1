@@ -98,6 +98,9 @@ git branch -M main
 Write-Host "Pushing to $owner/$Repo ..."
 git push "https://x-access-token:$token@github.com/$owner/$Repo.git" main
 if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+# Tags make the release pages (the script itself never prints the URL with the token).
+git push "https://x-access-token:$token@github.com/$owner/$Repo.git" --tags
+if ($LASTEXITCODE -ne 0) { throw 'git push --tags failed' }
 
 $remotes = @(git remote)
 if ($remotes -contains 'origin') {
