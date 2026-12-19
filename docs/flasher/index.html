@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SoarCYD &mdash; flash from the browser</title>
+  <meta name="description" content="Install SoarCYD, the R/C soaring simulator for the CYD2USB (ESP32, ST7789 320x240, XPT2046 touch), straight from Chrome or Edge. No toolchain needed.">
+  <meta property="og:title" content="SoarCYD on the CYD2USB">
+  <meta property="og:description" content="Flash the R/C soaring simulator to your CYD2USB from the browser.">
+  <meta property="og:image" content="https://guerradr.github.io/SoarCYD/screens/flatland.png">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f141b;
+      --panel: #18202b;
+      --line: #273243;
+      --text: #e8eef6;
+      --muted: #93a4b8;
+      --accent: #5eb0ef;
+      --accent-2: #2f7fc4;
+      --warn: #e6b450;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 50% -180px, #1d3550 0%, transparent 70%),
+        var(--bg);
+      color: var(--text);
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    main { width: min(780px, 92vw); margin: 0 auto; padding: 48px 0 64px; }
+    header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+    header svg { width: 34px; height: 34px; flex: none; }
+    h1 { font-size: clamp(26px, 4vw, 34px); line-height: 1.15; margin: 0; letter-spacing: -0.02em; }
+    h2 { font-size: 17px; letter-spacing: 0.01em; margin: 34px 0 10px; color: #b9c9db; }
+    p, li { color: #c8d5e3; }
+    a { color: var(--accent); }
+    .lede { color: var(--muted); margin: 8px 0 26px; font-size: 17px; }
+    .card {
+      background: linear-gradient(180deg, #1b2430, #161d27);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 24px 60px -40px #000;
+    }
+    .variant {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 18px;
+      background: #131a23;
+    }
+    .variant h3 { margin: 0 0 6px; font-size: 17px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .variant p { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+    .badge {
+      font: 600 11px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      padding: 4px 8px; border-radius: 999px; letter-spacing: .04em; text-transform: uppercase;
+      background: #17351f; color: #7fe0a0; border: 1px solid #2c6a3d;
+    }
+    esp-web-install-button { display: block; }
+    esp-web-install-button button {
+      font: 650 16px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: #07121d;
+      background: linear-gradient(180deg, #8fd0ff, #4aa4e8);
+      border: 0;
+      border-radius: 11px;
+      padding: 15px 26px;
+      min-width: 210px;
+      cursor: pointer;
+      box-shadow: inset 0 1px 0 #d7efff, 0 10px 26px -12px #2f7fc4;
+      transition: filter .15s ease, transform .15s ease;
+    }
+    esp-web-install-button button:hover { filter: brightness(1.07); }
+    esp-web-install-button button:active { transform: translateY(1px); }
+    esp-web-install-button button:focus-visible { outline: 2px solid #bfe4ff; outline-offset: 3px; }
+    .version { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+    .version code { color: #cfe4f7; }
+    .note { color: var(--muted); font-size: 14px; margin: 0; }
+    ul { padding-left: 22px; margin: 8px 0; }
+    li { margin: 6px 0; }
+    .warn {
+      border-left: 3px solid var(--warn);
+      background: #221f14;
+      border-radius: 0 8px 8px 0;
+      padding: 9px 14px;
+      color: #e9d8ae;
+    }
+    .shot {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      margin: 30px 0 8px;
+    }
+    .caption { color: var(--muted); font-size: 13px; text-align: center; margin: 0; }
+    .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 26px 0 6px; }
+    .gallery figure { margin: 0; }
+    .gallery img {
+      display: block; width: 100%; height: auto; border-radius: 12px;
+      border: 1px solid var(--line);
+    }
+    .gallery figcaption { color: var(--muted); font-size: 13px; text-align: center; margin-top: 6px; }
+    @media (max-width: 640px) { .gallery { grid-template-columns: 1fr; } }
+    details {
+      background: #131a23;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-top: 12px;
+    }
+    summary { cursor: pointer; color: #b9c9db; font-weight: 600; }
+    pre {
+      overflow-x: auto;
+      background: #0b1016;
+      border: 1px solid #202b38;
+      border-radius: 8px;
+      padding: 13px 15px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+    p code, li code {
+      background: #0b1016;
+      border: 1px solid #202b38;
+      border-radius: 5px;
+      padding: 1px 5px;
+      font-size: 0.9em;
+    }
+    footer { margin-top: 38px; color: #708196; font-size: 13px; }
+    footer a { color: #8fbfe8; }
+    @media (max-width: 480px) {
+      main { padding-top: 30px; }
+      .card { padding: 18px; }
+    }
+  </style>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+</head>
+<body>
+<main>
+  <header>
+    <svg viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="2" y="6" width="28" height="19" rx="3" fill="none" stroke="#5eb0ef" stroke-width="2"/>
+      <path d="M6 20 Q16 9 26 20" fill="none" stroke="#8fd0ff" stroke-width="2"
+            stroke-linecap="round"/>
+      <path d="M16 12 L16 24" stroke="#8fd0ff" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <h1>SoarCYD on the CYD2USB</h1>
+  </header>
+
+  <p class="lede">Install the R/C soaring simulator on your CYD2USB &mdash; the dual-USB ESP32
+    Cheap Yellow Display &mdash; straight from this page. No PlatformIO, no build tools.</p>
+
+  <div class="gallery">
+    <figure>
+      <img src="../screens/flatland.png" alt="SoarCYD flying the Flatland photo scenery">
+      <figcaption>Flatland photo scenery</figcaption>
+    </figure>
+    <figure>
+      <img src="../screens/mountains.png" alt="SoarCYD on the Mountains site">
+      <figcaption>The Mountains slope site</figcaption>
+    </figure>
+  </div>
+
+  <div class="card">
+    <div class="variant">
+      <h3>CYD2USB <span class="badge">tested</span></h3>
+      <p>The reference board: dual USB, 2.8&quot; ST7789 panel, XPT2046 touch. This is the image
+        that was tested on hardware.</p>
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate">Install SoarCYD</button>
+        <span slot="unsupported">This browser has no Web Serial. Use Chrome or Edge on a desktop.</span>
+        <span slot="not-allowed">Web Serial is blocked here. Open this page over HTTPS in Chrome or Edge.</span>
+      </esp-web-install-button>
+      <p class="version" id="version">Release firmware &middot; merged image</p>
+    </div>
+  </div>
+
+  <p class="note" style="margin-top:16px">Plug the board into USB with a <strong>data</strong>
+    cable and click Install. Keep the page open until it reports that flashing finished.</p>
+
+  <img class="shot" src="../screens/pilot.png" alt="SoarCYD Pilot view with the attitude lens">
+  <p class="caption">Pilot view: the fixed slope eye, HUD and the PIP attitude lens.</p>
+
+  <h2>What you need</h2>
+  <ul>
+    <li><strong>Chrome or Edge</strong> on Windows, macOS or Linux. Web Serial is not available in
+      Firefox or Safari.</li>
+    <li>A 4 MB <strong>ESP32 CYD2USB</strong> (dual-USB board, ST7789 320&times;240, XPT2046
+      touch). Other CYD revisions may use different pins or panels.</li>
+    <li>A USB data cable. The CH340 driver is already present on most systems; on Windows,
+      install it if no COM port appears.</li>
+    <li>Optionally a DSM2/DSMX satellite or an S.Bus receiver, wired as below.</li>
+  </ul>
+
+  <h2>What gets written</h2>
+  <p>The flasher writes the bootloader, the partition table and the application
+    as one image from offset 0. Settings and the best flight time live in NVS
+    inside that range, so a full-image flash resets them to defaults; ticking
+    <em>erase</em> in the dialog additionally wipes the rest of the chip.</p>
+
+  <h2>Wiring the receiver</h2>
+  <ul>
+    <li><strong>GPIO 27</strong> &larr; DSM2/DSMX satellite data (3.3 V, 20 mA max, from the board)</li>
+    <li><strong>GPIO 22</strong> &larr; S.Bus signal (used when no satellite frames arrive)</li>
+    <li><strong>3.3 V / GND</strong> &larr; satellite power; <strong>5 V / GND</strong> &larr; receiver power</li>
+  </ul>
+  <p>Without a receiver the touchscreen flies the model: drag the virtual stick in the
+    lower-left area. Tap outside the stick circle to open the settings.</p>
+
+  <h2>Troubleshooting</h2>
+  <ul>
+    <li><span class="warn">No serial port listed?</span> Use a data cable (some are power-only),
+      install the CH340 driver, and close any serial monitor or PlatformIO that is holding the
+      port.</li>
+    <li><strong>Flashing fails halfway:</strong> hold <strong>BOOT</strong>, tap
+      <strong>EN</strong>, release <strong>BOOT</strong>, then click Install again.</li>
+    <li><strong>The panel stays dark:</strong> power-cycle the board; the boot splash appears
+      within a second.</li>
+    <li><strong>Nothing on screen, backlight on:</strong> this image targets the ST7789 panel of
+      the CYD2USB; other CYD revisions use different pins or panels.</li>
+  </ul>
+
+  <details>
+    <summary>Manual flashing with esptool</summary>
+    <p>Download <a href="soarcyd-cyd2usb.bin" download>soarcyd-cyd2usb.bin</a> and write it at offset 0:</p>
+    <pre><code>python -m esptool --chip esp32 -p COM5 write-flash 0x0 soarcyd-cyd2usb.bin</code></pre>
+    <p class="note">The merged image contains the bootloader, partition table and application
+      for a 4 MB ESP32. Replace <code>COM5</code> with your port (<code>/dev/ttyUSB0</code> on
+      Linux).</p>
+  </details>
+
+  <details>
+    <summary>Build it yourself</summary>
+    <p>The page is generated by the repository's CI: PlatformIO builds the release firmware and
+      esptool merges it into a single image. The source and build instructions are in
+      <a href="https://github.com/guerradr/SoarCYD">guerradr/SoarCYD</a>.</p>
+  </details>
+
+  <footer>
+    Firmware: PicaSim by Danny Chapman, PolyForm Noncommercial 1.0.0 &middot;
+    SoarCYD by <a href="https://github.com/guerradr">adigu</a>. Flashing uses
+    <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>.
+  </footer>
+</main>
+
+<script>
+  // Show the build the manifest actually points at (CI rewrites the version on every push).
+  (async () => {
+    try {
+      const res = await fetch('manifest.json', { cache: 'no-store' });
+      if (!res.ok) return;
+      const m = await res.json();
+      const bin = m.builds?.[0]?.parts?.[0]?.path;
+      let size = '';
+      if (bin) {
+        // GitHub Pages serves the image gzipped; ask for one byte to read the real total.
+        const head = await fetch(bin, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
+        if (head.status === 206) {
+          const total = Number((head.headers.get('content-range') || '').split('/')[1]);
+          if (total) size = ` &middot; ${(total / 1048576).toFixed(1)} MB`;
+        }
+      }
+      const el = document.getElementById('version');
+      if (el && m.version) {
+        el.innerHTML = `Release <code>${m.version}</code>${size}`;
+      }
+    } catch (_) { /* version is cosmetic */ }
+  })();
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-// PicaSim CYD port - entry point.
+// SoarCYD - PicaSim CYD port - entry point.
 // v0.4: flyable Weasel on the Meadow slope: PicaSim flight model, banded 3D
 // renderer, touch stick and S.Bus input, HUD.
 // v0.19: touch menu for plane, scenery, wind, turbulence and expo.
@@ -1051,7 +1051,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.printf("=== PicaSim CYD %s ===\n", PICASIM_VERSION);
+  Serial.printf("=== %s %s ===\n", PICASIM_PRODUCT, PICASIM_VERSION);
   Serial.printf("chip=%s cores=%d cpu=%u MHz flash=%u MB heap=%u\n", ESP.getChipModel(),
                 ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / (1024 * 1024),
                 ESP.getFreeHeap());

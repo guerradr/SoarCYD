@@ -1,0 +1,89 @@
+name: pages
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PlatformIO and esptool
+        run: pip install platformio esptool
+
+      - name: Build the release firmware
+        run: pio run -e cyd2usb_release
+
+      - name: Build the merged flash image and the flasher site
+        run: |
+          set -e
+          BOOT_APP0=$(find "$HOME/.platformio/packages" -name boot_app0.bin | head -1)
+          test -n "$BOOT_APP0"
+          mkdir -p site/flasher site/screens
+          cp docs/flasher/index.html site/flasher/
+          cp docs/flasher/manifest.json site/flasher/
+          cp docs/screens/* site/screens/
+          printf '%s\n' \
+            '<!doctype html>' \
+            '<meta charset="utf-8">' \
+            '<title>SoarCYD</title>' \
+            '<meta http-equiv="refresh" content="0; url=flasher/">' \
+            '<a href="flasher/">Open the SoarCYD flasher</a>' \
+            > site/index.html
+
+          python -m esptool --chip esp32 merge_bin \
+            -o site/flasher/soarcyd-cyd2usb.bin \
+            --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000  .pio/build/cyd2usb_release/bootloader.bin \
+            0x8000  .pio/build/cyd2usb_release/partitions.bin \
+            0xe000  "$BOOT_APP0" \
+            0x10000 .pio/build/cyd2usb_release/firmware.bin
+
+          python - <<'PY'
+          import json, os
+          version = open("src/config.h").read().split('PICASIM_VERSION "')[1].split('"')[0]
+          version += "-" + os.environ["GITHUB_SHA"][:7]
+          path = "site/flasher/manifest.json"
+          with open(path) as f:
+              manifest = json.load(f)
+          manifest["version"] = version
+          manifest["builds"][0]["parts"] = [
+              {"path": "soarcyd-cyd2usb.bin", "offset": 0}]
+          with open(path, "w") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print("manifest version", version)
+          PY
+          ls -lh site/flasher/*.bin
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

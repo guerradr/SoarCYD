@@ -318,7 +318,7 @@ int main() {
     const bool fit = TextWithin31(r, &texts);
     char ver[24];
     snprintf(ver, sizeof ver, "v%s", PICASIM_VERSION);
-    const bool items = HasText(r, "PICASIM") && HasText(r, ver) && HasText(r, "<ASW15>") &&
+    const bool items = HasText(r, "SOARCYD") && HasText(r, ver) && HasText(r, "<ASW15>") &&
                        HasText(r, "<Mountains>") && HasText(r, "FLY") && HasText(r, "SETUP") &&
                        HasText(r, "RADIO") && HasText(r, "BEST 0:48");
     // Every non-panel overlay must stay inside the start panel.

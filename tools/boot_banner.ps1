@@ -11,4 +11,4 @@ while ($sw.Elapsed.TotalSeconds -lt 6) {
   Start-Sleep -Milliseconds 150
 }
 $p.Close()
-($sb.ToString() -split "`r?`n") | Where-Object { $_ -match 'PicaSim|chip=|\[boot\]|\[wind\]|\[dsm\]|Micro|Weasel|Ridge' } | Select-Object -First 10
+($sb.ToString() -split "`r?`n") | Where-Object { $_ -match 'SoarCYD|PicaSim|chip=|\[boot\]|\[wind\]|\[dsm\]|Micro|Weasel|Ridge' } | Select-Object -First 10

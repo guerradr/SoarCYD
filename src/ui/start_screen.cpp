@@ -109,7 +109,7 @@ void StartScreen::Draw(Renderer& r, const Settings& s, float bestTime) const {
   r.FillRect(kPanelX + 6, kPanelY + 5, kPanelW - 12, 2, kRowBg);
 
   // Title and version.
-  const char* title = "PICASIM";
+  const char* title = "SOARCYD";
   const int titleScale = 3;
   const int titleW = (int)strlen(title) * 6 * titleScale;
   r.Text((SCR_W - titleW) / 2, kPanelY + 12, title, kTitleCol, titleScale);

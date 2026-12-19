@@ -32,6 +32,6 @@ while ($sw.Elapsed.TotalSeconds -lt 90) {
 $p.Close()
 $out = $sb.ToString()
 "--- boot + touch + any panic ---"
-($out -split "`r?`n") | Where-Object { $_ -match '\[boot\]|\[touch\]|\[disp\]|rst:0x|PANIC|Guru|assert|Backtrace|abort|PicaSim CYD' } | Select-Object -First 30
+($out -split "`r?`n") | Where-Object { $_ -match '\[boot\]|\[touch\]|\[disp\]|rst:0x|PANIC|Guru|assert|Backtrace|abort|SoarCYD' } | Select-Object -First 30
 "--- last sim lines ---"
 ($out -split "`r?`n") | Where-Object { $_ -match '\[sim\]' } | Select-Object -Last 4

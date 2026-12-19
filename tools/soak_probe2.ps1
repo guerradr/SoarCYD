@@ -16,7 +16,7 @@ $p.Close()
 $t = $sb.ToString()
 "bytes: $($t.Length)"
 "--- reset/panic markers ---"
-($t -split "`r?`n") | Where-Object { $_ -match 'rst:0x|Guru Meditation|abort\(\)|assert|Backtrace|panic|WDT|PicaSim CYD' } | Select-Object -First 15
+($t -split "`r?`n") | Where-Object { $_ -match 'rst:0x|Guru Meditation|abort\(\)|assert|Backtrace|panic|WDT|SoarCYD' } | Select-Object -First 15
 "--- sim lines total ---"
 $sim = ($t -split "`r?`n") | Where-Object { $_ -match '\[sim\]' }
 "count: $($sim.Count)"

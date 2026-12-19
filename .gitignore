@@ -7,3 +7,11 @@ __pycache__/
 
 *.ppm
 
+
+# secrets - never commit
+secrets/*
+!secrets/README.md
+
+# generated flasher site
+/site/
+

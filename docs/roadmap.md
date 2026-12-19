@@ -1,4 +1,4 @@
-# PicaSim CYD Port - Roadmap / Handover for the build AI
+# SoarCYD - Roadmap / Handover for the build AI
 
 Written 2026-12-08, right after the user confirmed the hill finally renders
 correctly on the real panel ("yes now the hill looks good"). This file is the
@@ -1954,3 +1954,32 @@ Implemented and verified; tag `v0.46-landing-lens-content-panoramas`.
   larger strip (pose-dependent; ~1.9 MB heap).
 - The Flatland `/1` panorama and heightfield remain in flash; heap on the
   direct-flash photo sites measured 207 KB after the RAM drop.
+
+### v0.47 implementation record (2026-12-19)
+
+Implemented and verified; tag `v0.47-soarcyd`.
+
+**Changes**
+- **Rename to SoarCYD**: `PICASIM_PRODUCT` in `src/config.h` (version 0.47),
+  boot banner `=== SoarCYD 0.47 ===`, start-screen title `SOARCYD`, README and
+  roadmap titles, and the serial filters in `tools/boot_banner.ps1`,
+  `touch_soak.ps1`, `soak_probe2.ps1`. Internal `PICASIM_*` macros and code
+  identifiers are unchanged, and PicaSim stays credited as the source.
+- **Release plumbing** (same pattern as StickTime-CYD): `.github/workflows/
+  build.yml` (dev + release builds on push/PR), `.github/workflows/pages.yml`
+  (release build, merged image, flasher site, GitHub Pages),
+  `docs/flasher/index.html` + `manifest.json` (ESP Web Tools, one tested
+  CYD2USB variant), `docs/screens/` device frames,
+  `docs/releases/v0.47-soarcyd.md` (GitHub release body),
+  `tools/github_upload.ps1` (token from `$env:GITHUB_TOKEN`, a token file or a
+  DPAPI-encrypted file; masked in output), `secrets/README.md`,
+  `LICENSE-PICASIM.txt` (PolyForm Noncommercial), and `.gitignore` entries for
+  `secrets/` and the generated `/site/`.
+
+**Verification**
+- `tools\check_fast.ps1`: exit 0. RAM 115,004 / 327,680 (35.1%); flash
+  1,858,917 / 3,145,728 (59.1%).
+- Device boot: `=== SoarCYD 0.47 ===`, heap 253,612.
+- Release merged image: 1,922,656 bytes (`0x1d5660`), written at offset 0 with
+  magic verified at 0x1000 (bootloader `e9`), 0x8000 (partition table
+  `aa 50`) and 0x10000 (application `e9`). Not yet published to GitHub.

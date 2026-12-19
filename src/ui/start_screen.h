@@ -1,4 +1,4 @@
-// Start screen: PICASIM title, version, plane/site summary and FLY / SETUP /
+// Start screen: SOARCYD title, version, plane/site summary and FLY / SETUP /
 // RADIO buttons in the same navy/slate palette as the settings menu. It pauses
 // the flight and is redrawn only on input (main caches the rendered frame).
 #ifndef PICASIM_START_SCREEN_H
