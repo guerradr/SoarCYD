@@ -8,6 +8,7 @@
 
 #include "../sim/fast_math.h"
 #include "font5x7.h"
+#include "fxaa.h"
 
 #if defined(ARDUINO)
 #include <Arduino.h>
@@ -1456,6 +1457,15 @@ void Renderer::Flush() {
       if (Maximum(t.s[0].y, Maximum(t.s[1].y, t.s[2].y)) < (float)bandY) continue;
       if (Minimum(t.s[0].y, Minimum(t.s[1].y, t.s[2].y)) >= (float)(bandY + bandH_)) continue;
       RasteriseTriangle(t.s[0], t.s[1], t.s[2], t.c, colour, depthBuf, bandY, bandH_, false);
+    }
+
+    // Edge antialiasing on the finished 3D band, before the HUD overlays so
+    // text stays crisp. One 10 KB scratch band from the heap (static DRAM is
+    // the scarce resource), allocated once on first use.
+    if (fxaa_) {
+      static uint16_t* sFxaaCopy = nullptr;
+      if (!sFxaaCopy) sFxaaCopy = (uint16_t*)malloc(sizeof(uint16_t) * SCR_W * BAND_HEIGHT);
+      if (sFxaaCopy) fxaa::ApplyBand(colour, sFxaaCopy, w_, bandH_);
     }
 
     DrawOverlays(colour, bandY, bandH_);

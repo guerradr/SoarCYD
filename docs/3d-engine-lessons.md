@@ -239,7 +239,31 @@ its findings transfer:
 - Touch and display on separate SPI buses.
 - Don't assume 25 fps: re-measure with the real game before promising it.
 
-## 14. Anti-patterns (each of these was tried and cost something)
+## 14. Anti-aliasing: measured, not assumed
+
+The rasteriser draws hard edges, so AA is tempting, but on this CPU it is a
+real fraction of the frame. FXAA (edge detect on a 4-neighbour luma cross,
+then a half blend toward the neighbour average, applied to the finished band
+before the HUD overlays) was implemented and measured:
+
+| Site | AA off | AA on | Cost |
+| --- | --- | --- | --- |
+| Meadow (analytic) | 26-27 fps, raster 15.5 ms | 21 fps, raster 27.5 ms | ~12 ms (-19%) |
+| MtnPhoto (photo) | 27-28 fps, raster 16 ms | 15 fps, raster 44 ms | ~28 ms (-44%) |
+| Flatland (photo) | 20 fps, raster 26 ms | 11-12 fps, raster 57 ms | ~31 ms (-45%) |
+
+Lessons:
+- The naive filter (five luma computations per pixel) cost **~36 ms**; computing
+  luma once per pixel into rolling rows and skipping flat rows brought it to
+  ~12 ms on analytic terrain. Photo textures have no flat rows, so they stay
+  expensive.
+- Ship AA as an **option, default off**, with a runtime toggle (menu row, NVS,
+  serial key): it is a taste trade (smooth edges vs 20-45% of the frame rate),
+  and the toggle is the rollback.
+- MSAA 2x or SSAA 2x would cost more than FXAA (more fragments, or 4x the
+  fill), so FXAA is the only variant worth keeping on this board.
+
+## 15. Anti-patterns (each of these was tried and cost something)
 
 | Tried | Why it failed |
 | --- | --- |
@@ -255,7 +279,7 @@ its findings transfer:
 | Fixed 0.8 m wing-tip contact point | Wrong for a 5 m sailplane, and CG-only lift let tips sink into hills |
 | Area-scaled raster epsilon | Up to ~5 px spill on giant triangles |
 
-## 15. Checklist for a new 3D project on the CYD
+## 16. Checklist for a new 3D project on the CYD
 
 1. Compute the frame budget from the SPI floor (15 ms) and aim for 20-30 fps.
 2. Write the banded renderer with depth, double-buffered colour bands and DMA

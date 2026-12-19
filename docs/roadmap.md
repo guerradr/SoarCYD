@@ -1983,3 +1983,37 @@ Implemented and verified; tag `v0.47-soarcyd`.
 - Release merged image: 1,922,656 bytes (`0x1d5660`), written at offset 0 with
   magic verified at 0x1000 (bootloader `e9`), 0x8000 (partition table
   `aa 50`) and 0x10000 (application `e9`). Not yet published to GitHub.
+
+### v0.48 implementation record (2026-12-19)
+
+Implemented and verified; tag `v0.48-fxaa`.
+
+**Changes**
+- **Optional FXAA** (`src/render/fxaa.h`, `src/render/renderer.*`): a post-pass
+  on the finished band, applied before the HUD overlays (text stays crisp).
+  Edge detect on the 4-neighbour luma cross, then a half blend toward the
+  neighbour average; flat rows are skipped, luma is computed once per pixel
+  into rolling rows. `Renderer::SetFxaa()` switches it; scratch is 10 KB from
+  the heap (a `.bss` copy overflowed static DRAM by 688 bytes).
+- **Toggle and persistence** (`src/ui/menu.*`, `src/main.cpp`): new `AA` menu
+  row (`Off/On`, default Off), NVS key `aa`, RESET restores Off, serial `J`
+  toggles instantly. The menu is back to 10 rows (8 visible, max scroll 2).
+- **Tests**: `pc/fxaa_test.cpp` (F1 hard edge blended, F2 flat unchanged,
+  F3 one-pixel line kept, F4 no overshoot) wired into `tools/check_fast.ps1`;
+  content C5/C5c/C5b cover the AA row, reset and wrap. Version 0.48.
+
+**Verification**
+- `tools\check_fast.ps1`: exit 0. RAM 118,100 / 327,680 (36.0%); flash
+  1,860,417 / 3,145,728 (59.1%).
+- Device A/B (same site relaunched, 2 s settle, 4 s window):
+  | Site | AA off | AA on |
+  | --- | --- | --- |
+  | Meadow | 26-27 fps, raster 15.5 ms | 21 fps, raster 27.5 ms |
+  | MtnPhoto | 27-28 fps, raster 16 ms | 15 fps, raster 43.4 ms |
+  | Flatland | 20 fps, raster 26 ms | 11-12 fps, raster 57 ms |
+  The first implementation cost ~36 ms; luma precompute + flat-row skip cut
+  Meadow to ~12 ms. Photo sites cannot skip rows and lose ~45%, which is why
+  AA ships Off by default with a runtime toggle (instant rollback).
+- Device frames `pc/device_v048_aa_off.png` / `_aa_on.png`; the menu AA row is
+  covered by the content test (a menu dump was taken while the flight was
+  running).

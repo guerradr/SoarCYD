@@ -3,7 +3,7 @@
 #define PICASIM_CONFIG_H
 
 #define PICASIM_PRODUCT "SoarCYD"
-#define PICASIM_VERSION "0.47"
+#define PICASIM_VERSION "0.48"
 
 // Display (ST7789 320x240 landscape, HSPI) - the pins proven in the StickTime CYD port.
 #define SCR_W 320

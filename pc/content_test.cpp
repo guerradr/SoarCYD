@@ -1119,29 +1119,33 @@ int main() {
   const bool lensCycled = (action & kMenuLens) != 0 && s.lens == kLensOff;
   action = menu.Touch(150, Row(3), &s, &consumed);  // HUD
   const bool hudCycled = (action & kMenuHud) != 0 && s.hud == 1;
-  menu.Touch(150, Row(4), &s, &consumed);  // SCENERY
-  menu.Touch(150, Row(5), &s, &consumed);  // WIND
-  menu.Touch(150, Row(6), &s, &consumed);  // TURBULENCE
-  menu.Touch(150, Row(7), &s, &consumed);  // EXPO
-  const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
-  // Scroll down one row so RADIO (row 8) is at slot 7.
+  action = menu.Touch(150, Row(4), &s, &consumed);  // AA
+  const bool aaCycled = (action & kMenuAa) != 0 && s.aa == 1;
+  menu.Touch(150, Row(5), &s, &consumed);  // SCENERY
+  menu.Touch(150, Row(6), &s, &consumed);  // WIND
+  menu.Touch(150, Row(7), &s, &consumed);  // TURBULENCE
   menu.ScrollBy(1);
-  const bool scrolled = menu.Scroll() == MenuLayout::kMaxScroll && menu.Scroll() == 1;
+  menu.Touch(150, Row(7), &s, &consumed);  // EXPO at scroll 1 slot 7 = row 8
+  const bool allCycled = s.scenery == 1 && s.wind == 3 && s.turbulence == 2 && s.expo == 2;
+  // Scroll down to the bottom so RADIO is at slot 7.
+  menu.ScrollBy(1);
+  const bool scrolled = menu.Scroll() == MenuLayout::kMaxScroll && menu.Scroll() == 2;
   action = menu.Touch(150, Row(7), &s, &consumed);  // RADIO opens a page
   const bool radioRow = (action & kMenuRadio) != 0;
   action = menu.Touch(resetX, footerY, &s, &consumed);  // fixed footer RESET
   const bool reset = s.plane == 0 && s.view == 0 && s.lens == kLensAuto && s.hud == 0 &&
-                     s.scenery == 0 && s.wind == 2 && s.turbulence == 1 && s.expo == 1 &&
-                     (action & kMenuReset) && menu.Scroll() == 1;
+                     s.aa == 0 && s.scenery == 0 && s.wind == 2 && s.turbulence == 1 &&
+                     s.expo == 1 && (action & kMenuReset) && menu.Scroll() == 2;
   menu.Touch(resumeX, footerY, &s, &consumed);  // fixed footer RESUME
   const bool closed = !menu.IsOpen();
   // Wrapping: plane 0 -> 1 -> 2 -> 0, view 0 -> 1 -> 0, lens Auto -> Off -> PIP ->
-  // MAG -> Auto, HUD 0 -> 1 -> 0.
+  // MAG -> Auto, HUD 0 -> 1 -> 0, AA Off -> On -> Off.
   menu.SetOpen(true);
   s.plane = 0;
   s.view = 0;
   s.lens = kLensAuto;
   s.hud = 0;
+  s.aa = 0;
   for (int k = 0; k != PlaneCount(); ++k) menu.Touch(150, Row(0), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
   menu.Touch(150, Row(1), &s, &consumed);
@@ -1151,14 +1155,17 @@ int main() {
   menu.Touch(150, Row(2), &s, &consumed);  // Auto
   menu.Touch(150, Row(3), &s, &consumed);
   menu.Touch(150, Row(3), &s, &consumed);
-  const bool wrapped = s.plane == 0 && s.view == 0 && s.lens == kLensAuto && s.hud == 0;
+  menu.Touch(150, Row(4), &s, &consumed);
+  menu.Touch(150, Row(4), &s, &consumed);
+  const bool wrapped = s.plane == 0 && s.view == 0 && s.lens == kLensAuto && s.hud == 0 &&
+                       s.aa == 0;
   snprintf(buf, sizeof buf,
-           "open %d plane %d view %d lens %d hud %d all %d scroll %d radio %d reset %d close %d wrap %d",
-           opened, planeCycled, viewCycled, lensCycled, hudCycled, allCycled, scrolled,
-           radioRow, reset, closed, wrapped);
+           "open %d plane %d view %d lens %d hud %d aa %d all %d scroll %d radio %d reset %d close %d wrap %d",
+           opened, planeCycled, viewCycled, lensCycled, hudCycled, aaCycled, allCycled,
+           scrolled, radioRow, reset, closed, wrapped);
   Check("C5 menu opens, cycles, scrolls, resets, closes, wraps",
-        opened && planeCycled && viewCycled && lensCycled && hudCycled && allCycled &&
-            scrolled && radioRow && reset && closed && wrapped,
+        opened && planeCycled && viewCycled && lensCycled && hudCycled && aaCycled &&
+            allCycled && scrolled && radioRow && reset && closed && wrapped,
         buf);
 
   // C5b: every list row must be reachable and report its own action; the
@@ -1264,11 +1271,12 @@ int main() {
     ss.view = 1;
     ss.lens = kLensOff;
     ss.hud = 1;
+    ss.aa = 1;
     bool c = false;
     const int act = m.Touch(resetX, footerY, &ss, &c);  // fixed footer RESET
     const bool flightReset = (act & kMenuReset) && ss.plane == 0 && ss.scenery == 0 &&
                              ss.wind == 2 && ss.turbulence == 1 && ss.expo == 1 &&
-                             ss.view == 0 && ss.lens == kLensAuto && ss.hud == 0;
+                             ss.view == 0 && ss.lens == kLensAuto && ss.hud == 0 && ss.aa == 0;
     const bool radioIntact = rr.order == kRadioOrderAETR && rr.ch[0] == 0 && rr.ch[1] == 1 &&
                              rr.ch[2] == 3 && rr.ch[3] == 2 && rr.inv[0] == 1 && rr.inv[1] == 0 &&
                              rr.inv[2] == 1 && rr.inv[3] == 0 && rr.trim[0] == 12 &&

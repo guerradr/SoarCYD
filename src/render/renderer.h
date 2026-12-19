@@ -72,6 +72,10 @@ class Renderer {
 
   // Debug: draw triangle edges only, instead of filled triangles.
   void SetWireframe(bool on) { wireframe_ = on; }
+  // FXAA-style edge antialiasing on the finished band, before the overlays
+  // (so the HUD text stays crisp). Off by default; costs a few ms per frame.
+  void SetFxaa(bool on) { fxaa_ = on; }
+  bool Fxaa() const { return fxaa_; }
 
   void SetSky(uint16_t top, uint16_t horizon) { skyTop_ = top; skyHorizon_ = horizon; }
   // Fills everything below the horizon line with this colour before geometry.
@@ -233,6 +237,7 @@ class Renderer {
   uint32_t passed_ = 0, rejected_ = 0;
   int depthClipX0_ = 0, depthClipY0_ = 0, depthClipX1_ = SCR_W - 1, depthClipY1_ = SCR_H - 1;
   bool wireframe_ = false;
+  bool fxaa_ = false;
   const int16_t* skyline_ = nullptr;
   int skylineN_ = 0;
   const PhotoFieldData* photo_ = nullptr;

@@ -20,6 +20,7 @@ struct Settings {
   int view = 0;        // 0 = chase, 1 = ground pilot eye
   int lens = kLensAuto;  // Off / PIP / MAG / Auto, single Pilot-view lens
   int hud = 0;         // HUD overlay (0 = on, 1 = off)
+  int aa = 0;          // FXAA edge antialiasing (0 = off, 1 = on)
 };
 
 extern const float kWindSpeeds[5];
@@ -30,6 +31,7 @@ extern const char* const kExpoNames[3];
 extern const char* const kViewNames[2];
 extern const char* const kLensNames[4];
 extern const char* const kHudNames[2];
+extern const char* const kAaNames[2];
 
 // Row and panel geometry, shared with the PC tests so a layout change cannot
 // silently break the tap mapping.
@@ -37,7 +39,7 @@ namespace MenuLayout {
 const int kPanelX = 46, kPanelY = 12, kPanelW = 228, kPanelH = 222;
 const int kRowX = 52, kRowY = 32, kRowW = 216, kRowH = 18, kRowStep = 20;
 const int kVisibleRows = 8;
-const int kListRows = 9;  // PLANE .. RADIO
+const int kListRows = 10;  // PLANE .. RADIO
 const int kMaxScroll = kListRows - kVisibleRows;
 const int kFooterX = 52, kFooterY = 202, kFooterW = 216, kFooterH = 20;
 const int kFooterBtnW = 104;
@@ -58,6 +60,7 @@ enum MenuAction {
   kMenuRadio = 1 << 8,  // open the radio setup page
   kMenuHud = 1 << 9,
   kMenuLens = 1 << 10,
+  kMenuAa = 1 << 11,
 };
 
 class Menu {

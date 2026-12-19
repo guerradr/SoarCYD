@@ -341,6 +341,7 @@ static void load_settings() {
                   kLensNames[ClampToRange(settings.lens, 0, kLensAuto)]);
   }
   settings.hud = prefs.getUChar("hud", settings.hud);
+  settings.aa = prefs.getUChar("aa", settings.aa);
   score.best = (float)prefs.getUShort("best", 0);
   // Guard against a stale or hand-edited NVS blob.
   settings.plane = ClampToRange(settings.plane, 0, PlaneCount() - 1);
@@ -351,6 +352,7 @@ static void load_settings() {
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.lens = ClampToRange(settings.lens, 0, kLensAuto);
   settings.hud = ClampToRange(settings.hud, 0, 1);
+  settings.aa = ClampToRange(settings.aa, 0, 1);
 }
 
 //------------------------------------------------------------------------------
@@ -363,6 +365,7 @@ static void save_settings() {
   prefs.putUChar("view", (uint8_t)settings.view);
   prefs.putUChar("lens", (uint8_t)settings.lens);
   prefs.putUChar("hud", (uint8_t)settings.hud);
+  prefs.putUChar("aa", (uint8_t)settings.aa);
   prefs.putUShort("best", (uint16_t)(score.best + 0.5f));
 }
 
@@ -471,6 +474,9 @@ static void apply_settings(int action) {
   settings.view = ClampToRange(settings.view, 0, 1);
   settings.lens = ClampToRange(settings.lens, 0, kLensAuto);
   settings.hud = ClampToRange(settings.hud, 0, 1);
+  settings.aa = ClampToRange(settings.aa, 0, 1);
+  // FXAA is a renderer switch, not a scene rebuild: apply it immediately.
+  renderer.SetFxaa(settings.aa == 1);
   // Photofield sites are flown from the pilot's eye only: the photograph was
   // taken from one point, so there is nothing sensible for a chase camera to
   // show. Selecting one forces pilot view, leaves it locked, and the view you
@@ -518,11 +524,12 @@ static void apply_settings(int action) {
     chase.Reset(camera);
   }
   save_settings();
-  Serial.printf("[menu] plane %s, view %s, lens %s, hud %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
+  Serial.printf("[menu] plane %s, view %s, lens %s, hud %s, aa %s, scene %s, wind %.0f, turb %.1f, expo %.2f\n",
                 PlaneInfo(settings.plane).name, kViewNames[settings.view],
                 kLensNames[ClampToRange(settings.lens, 0, kLensAuto)], kHudNames[settings.hud],
-                Terrain::StyleAt(settings.scenery).name, kWindSpeeds[settings.wind],
-                kTurbulenceLevels[settings.turbulence], kExpoLevels[settings.expo]);
+                kAaNames[settings.aa], Terrain::StyleAt(settings.scenery).name,
+                kWindSpeeds[settings.wind], kTurbulenceLevels[settings.turbulence],
+                kExpoLevels[settings.expo]);
 }
 
 //------------------------------------------------------------------------------
@@ -1092,6 +1099,7 @@ void setup() {
   Serial.printf("[disp] push %s\n", display->DmaActive() ? "dma-overlap" : "blocking");
   load_settings();
   load_radio();
+  renderer.SetFxaa(settings.aa == 1);
   terrain.SetStyle(settings.scenery);
   // A photofield is flown from the pilot's eye, including across a reboot.
   if (ViewLockedForScenery(settings.scenery)) settings.view = 1;
@@ -1147,6 +1155,10 @@ void loop() {
     if (c == 'Z') {  // cycle the Pilot-view lens: Off / PIP / MAG / Auto
       settings.lens = (settings.lens + 1) % (kLensAuto + 1);
       apply_settings(kMenuLens);
+    }
+    if (c == 'J') {  // FXAA on/off (instant, no relaunch)
+      settings.aa = (settings.aa + 1) % 2;
+      apply_settings(kMenuAa);
     }
     if (c == 'S') {
       // Synthetic finger: S <x> <y> in screen pixels, same path as a tap.

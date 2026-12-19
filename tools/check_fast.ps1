@@ -15,6 +15,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "sun test build failed" }
     & ./pc/sun_test.exe
     if ($LASTEXITCODE -ne 0) { throw "sun/ground check failed" }
+    & $zig c++ -std=c++17 -O2 -I src pc/fxaa_test.cpp -o pc/fxaa_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "FXAA test build failed" }
+    & ./pc/fxaa_test.exe
+    if ($LASTEXITCODE -ne 0) { throw "FXAA filter check failed" }
     & $zig c++ -std=c++17 -O2 -I src pc/cam_test.cpp src/render/renderer.cpp -o pc/cam_test.exe
     if ($LASTEXITCODE -ne 0) { throw "camera test build failed" }
     & ./pc/cam_test.exe

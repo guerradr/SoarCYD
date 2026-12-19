@@ -22,6 +22,7 @@ Everything runs in the ESP32's internal memory.
 | Transparent HUD + ridge pilot + magnifier (v0.44) | transparent outlined HUD (alpha cards measured 4.4 ms, fell back), ridge-crest pilot eye, Pilot-only PIP at top-right, DSM2/input lower-left, MAG row + 64 px magnifier, terrain-following shadow; all PC gates, panel readback and 200-frame soak pass |
 | Pilot forward + LENS + Extra3D + Flatland (v0.45) | pilot eye forward on the upper slope with clear forward line of sight; combined LENS row (Off/PIP/MAG/Auto, default Auto), shared 8 KB buffer, one active lens rendered every frame; PicaSim Extra3DLarge motor plane (2.09 kg, NACA0015, ring blade-element engine, throttle climb); PicaSim Flatland panorama + 129^2 heightfield with thermal photo site; all PC gates, panel readback, soak and device frames pass |
 | Landing, lens, content and sharper panoramas (v0.46) | contact solver separates landings from crashes (no more below-ground flight); Extra ground-starts on flat sites; explicit MAG always magnifies and Auto uses a span trigger with hysteresis; Discus, Phase 6 and Ahi added; Flatland panorama doubled to 1024x512 and Mountains re-baked 1024x232 down to -45 deg with an alpine ramp; 56 plane/site combinations, all gates and device self-tests pass |
+| FXAA antialiasing (v0.48) | optional FXAA-style edge filter before the HUD overlays, with an AA menu row, NVS key, serial `J` toggle and PC unit test; measured cost ~12 ms on analytic Meadow (26 -> 21 fps) and ~28 ms on photo sites (27 -> 15), so it ships Off by default and can be switched at any time |
 | DSM2 satellite input | verified on the CYD: packets parsed, TX stick values tracked, correct axis directions |
 | Touch settings menu, touch stick | verified on the CYD over the same code path a finger uses |
 | Display image quality | measured only as numbers (frame dumps); needs eyes on the panel for "does it look good" |
@@ -146,17 +147,18 @@ never blocks the game loop.
   panel; taps/drags inside that circle only move the stick and drags never
   open the panel. There is no permanent SETUP button; a short boot hint says
   "tap outside stick: setup". The panel has a scrollable list (PLANE, VIEW,
-  LENS, HUD, SCENERY, WIND, TURB, EXPO, RADIO) and a fixed footer with RESET and
-  RESUME. Swipe/drag up or down scrolls whole rows without changing a setting;
-  a tap (no drag) activates a row. RESET restores flight settings only (never
-  radio setup or bind protocol). The flight pauses while the panel is open and
-  closes on RESUME, an outside tap, or 30 s idle. Serial `[` / `]` scroll the
-  open menu. The LENS row cycles Off / PIP / MAG / Auto (default Auto: PIP
-  normally, MAG when the model is below the small-model threshold; only one
-  lens is ever shown). Old NVS `pip`/`mag` settings migrate once to `lens`.
-  The HUD row turns the flight HUD On/Off (the active lens, touch-stick ring
-  and crash message stay independent). Settings are saved to NVS and restored
-  at boot.
+  LENS, HUD, AA, SCENERY, WIND, TURB, EXPO, RADIO) and a fixed footer with RESET
+  and RESUME. Swipe/drag up or down scrolls whole rows without changing
+  a setting; a tap (no drag) activates a row. RESET restores flight settings
+  only (never radio setup or bind protocol). The flight pauses while the panel
+  is open and closes on RESUME, an outside tap, or 30 s idle. Serial `[` / `]`
+  scroll the open menu. The LENS row cycles Off / PIP / MAG / Auto (default
+  Auto: PIP normally, MAG when the model is below the small-model threshold;
+  only one lens is ever shown). Old NVS `pip`/`mag` settings migrate once to
+  `lens`. The HUD row turns the flight HUD On/Off (the active lens, touch-stick
+  ring and crash message stay independent). The AA row turns FXAA edge
+  antialiasing On/Off (default Off; serial `J` toggles it instantly). Settings
+  are saved to NVS and restored at boot.
 
 | View mode (SETUP -> VIEW: Chase / Pilot) | What you see |
 | --- | --- |
@@ -234,7 +236,7 @@ panel readback between DMA and blocking), `H` pushes a known 15-band pattern
 and reports its panel-readback hash, and `I` renders 200 identical start-screen
 frames with per-frame hashes to check consecutive-frame identity. Serial `T
 <pct>` (or `T -1` to return to radio) overrides throttle 0..100% for motor-plane
-checks; `1`..`7` select sceneries.
+checks; `1`..`7` select sceneries, `J` toggles FXAA.
 
 Checks used while building (all run on this PC):
 
